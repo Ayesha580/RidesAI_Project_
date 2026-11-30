@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
 import { hospitalApi } from "../api/operationsApi";
@@ -74,6 +75,7 @@ const EMPTY_FORM = {
 
 export default function HospitalAppointments({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const navigate = useNavigate();
   const [tab, setTab] = useState("queue"); // "queue" | "appointments"
 
   const [doctors, setDoctors] = useState([]);
@@ -687,6 +689,24 @@ export default function HospitalAppointments({ staff = false }) {
                                     Mark Paid
                                   </button>
                                 )}
+                                {a.patient_id && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`${staff ? "/staff" : "/owner/m"}/prescriptions?patient_id=${a.patient_id}&doctor_id=${a.doctor_id || ""}`)}
+                                      style={{ border: `1px solid ${ACCENT}`, background: "#fdf4ff", color: "#86198f", borderRadius: 6, padding: "3px 7px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                                    >
+                                      Write Rx
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`${staff ? "/staff" : "/owner/m"}/lab_tests?patient_id=${a.patient_id}&doctor_id=${a.doctor_id || ""}`)}
+                                      style={{ border: "1px solid #bfdbfe", background: "#eff6ff", color: "#1d4ed8", borderRadius: 6, padding: "3px 7px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                                    >
+                                      Order Lab
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </div>
                           );
@@ -809,7 +829,14 @@ export default function HospitalAppointments({ staff = false }) {
                               </span>
                             </td>
                             <td style={{ padding: "12px 14px" }}>
-                              <div style={{ fontWeight: 700, color: "#0f172a" }}>{a.patient_name}</div>
+                              <div style={{ fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                <span>{a.patient_name}</span>
+                                {a.patient_mrn && (
+                                  <span style={{ fontSize: 10, fontWeight: 800, background: "#f1f5f9", color: "#334155", padding: "1px 6px", borderRadius: 6 }}>
+                                    {a.patient_mrn}
+                                  </span>
+                                )}
+                              </div>
                               <div style={{ fontSize: 11.5, color: "#64748b" }}>
                                 {a.patient_phone || "—"}
                                 {a.patient_age ? ` • ${a.patient_age}y` : ""}
@@ -901,6 +928,24 @@ export default function HospitalAppointments({ staff = false }) {
                                   >
                                     Mark Paid
                                   </button>
+                                )}
+                                {a.patient_id && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`${staff ? "/staff" : "/owner/m"}/prescriptions?patient_id=${a.patient_id}&doctor_id=${a.doctor_id || ""}`)}
+                                      style={{ border: `1px solid ${ACCENT}`, background: "#fdf4ff", color: "#86198f", borderRadius: 6, padding: "4px 8px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                                    >
+                                      Write Rx
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`${staff ? "/staff" : "/owner/m"}/lab_tests?patient_id=${a.patient_id}&doctor_id=${a.doctor_id || ""}`)}
+                                      style={{ border: "1px solid #bfdbfe", background: "#eff6ff", color: "#1d4ed8", borderRadius: 6, padding: "4px 8px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                                    >
+                                      Order Lab
+                                    </button>
+                                  </>
                                 )}
                                 <button
                                   type="button"

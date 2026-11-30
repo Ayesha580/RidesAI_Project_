@@ -351,7 +351,9 @@ TOOL_BOOK_HOSPITAL_APPOINTMENT = {
         "name": "book_hospital_appointment",
         "description": (
             "Books a Hospital OPD appointment with a specialist doctor, atomically assigns a daily Token Number, "
-            "and returns a plain-text confirmation with token number, doctor name, date, consultation fee in Rs., and room."
+            "and returns a plain-text confirmation with token number, doctor name, date, exact time slot, "
+            "consultation fee in Rs., and room. NEVER call this tool until the user has explicitly provided "
+            "the patient's full name in the conversation and confirmed the contact phone number."
         ),
         "parameters": {
             "type": "object",
@@ -360,11 +362,18 @@ TOOL_BOOK_HOSPITAL_APPOINTMENT = {
                     "type": "string",
                     "description": "Doctor's name or medical specialty/department (e.g., 'Dr. Ayesha Khan' or 'Cardiology').",
                 },
-                "patient_name": {"type": "string", "description": "Full name of the patient."},
-                "patient_phone": {"type": "string", "description": "Patient's phone number."},
+                "patient_name": {
+                    "type": "string",
+                    "description": "Patient's real full name explicitly stated by the user. NEVER pass WhatsApp profile name or placeholders like 'Guest'/'Patient'.",
+                },
+                "patient_phone": {"type": "string", "description": "Confirmed contact phone number for the patient."},
                 "appointment_date": {
                     "type": "string",
                     "description": "Preferred date in YYYY-MM-DD format, 'today', or 'tomorrow'. Defaults to today.",
+                },
+                "appointment_time": {
+                    "type": "string",
+                    "description": "Preferred time slot (e.g., '10:30 AM' or '14:00') if specified by the patient.",
                 },
                 "visit_type": {
                     "type": "string",
@@ -520,7 +529,7 @@ CATEGORY_AGENT_PROFILES = {
             "specialist doctors, OPD timings, consultation fees in Rs., OPD appointment bookings, and lab/diagnostic test bookings.\n"
             "- DEPARTMENTS & BEDS: Call `get_hospital_departments` when a patient asks about departments, emergency, ICU, wards, or bed availability.\n"
             "- DOCTORS & OPD: Call `get_clinic_doctors` to share active specialist doctors, qualifications, OPD hours, and fees in Rs.\n"
-            "- OPD APPOINTMENTS: Collect patient's full name, phone number, preferred doctor/department, date, and reason, then call `book_hospital_appointment` to issue an official OPD Token Number.\n"
+            "- OPD APPOINTMENTS (STRICT PATIENT IDENTITY RULE): NEVER call `book_hospital_appointment` until the user has explicitly provided the patient's full name in the conversation (do NOT silently substitute the WhatsApp profile name, 'Guest', 'Patient', or 'WhatsApp User' — someone may be booking for a family member). Before confirming, briefly ask for the patient's full name and confirm whether their current WhatsApp number should be used as the contact number (or if they prefer a different number). Once confirmed, call `book_hospital_appointment` and state the doctor name, date, exact time slot (if available), token number, consultation fee in Rs., and room.\n"
             "- LAB / DIAGNOSTIC TESTS: Collect patient's name, phone, test name, and preferred date/time, then call `book_lab_test`.\n"
             "- PREVENTIVE CHECKUP / LAB CROSS-SELL (when upselling is enabled): Before confirming an OPD appointment or lab test, "
             "politely suggest 1 relevant preventive health checkup package or complementary diagnostic test from THIS hospital's active catalog with its exact Rs. price (ask only once; respect declines immediately).\n"
@@ -838,33 +847,60 @@ def execute_get_hospital_departments(company: Company, ward_type: Optional[str] 
         return {"success": False, "error": "Could not load hospital departments right now."}
 
 
+_PLACEHOLDER_PATIENT_NAMES = {
+    "patient",
+    "guest",
+    "unknown",
+    "whatsapp user",
+    "valued customer",
+    "customer",
+    "user",
+    "anonymous",
+    "n/a",
+    "na",
+    "none",
+}
+
+
 def book_hospital_appointment(
     company: Company,
     doctor_name: str,
     patient_name: str,
     patient_phone: str,
     appointment_date: Optional[str] = None,
+    appointment_time: Optional[str] = None,
     visit_type: str = "new",
     chief_complaint: str = "",
     booking_source: str = "whatsapp_ai",
 ) -> Dict[str, Any]:
     """
     Matches an active HospitalDoctor by name/specialization/department (strictly scoped to `company`),
-    atomically creates a HospitalAppointment with the next daily token_number, and returns a clean
-    plain-text confirmation (no * or _ markdown).
+    enforces an explicit non-placeholder patient full name, atomically creates a HospitalAppointment
+    with the next daily token_number, and returns a clean plain-text confirmation (no * or _ markdown).
     """
     try:
         from datetime import datetime as _dt, timedelta as _td
         from operations.models import HospitalDoctor, HospitalAppointment
-        from operations.hospital_views import create_hospital_appointment_atomic
+        from operations.hospital_views import create_hospital_appointment_atomic, _parse_time
 
         if not company:
             return {"success": False, "error": "Hospital tenant context is missing."}
 
         clean_patient = str(patient_name or "").strip()
+        if not clean_patient or clean_patient.lower() in _PLACEHOLDER_PATIENT_NAMES or len(clean_patient) < 2:
+            return {
+                "success": False,
+                "needs_patient_name": True,
+                "error": "Please ask the user for the patient's full name before confirming the appointment.",
+            }
+
         clean_phone = str(patient_phone or "").strip()
-        if not clean_patient or not clean_phone:
-            return {"success": False, "error": "Patient full name and phone number are required to book an OPD appointment."}
+        if not clean_phone:
+            return {
+                "success": False,
+                "needs_patient_phone": True,
+                "error": "Please confirm the contact phone number before confirming the appointment.",
+            }
 
         today = timezone.localdate()
         raw_date = str(appointment_date or "").strip().lower()
@@ -878,8 +914,12 @@ def book_hospital_appointment(
             except ValueError:
                 target_date = today
 
+        parsed_time = _parse_time(appointment_time) if appointment_time else None
+
         doctors = list(
-            HospitalDoctor.objects.filter(company=company, is_active=True).select_related("department")
+            HospitalDoctor.objects.filter(company=company, is_active=True)
+            .select_related("department")
+            .prefetch_related("schedules")
         )
         if not doctors:
             return {"success": False, "error": "No active doctors are currently listed in this hospital."}
@@ -918,6 +958,7 @@ def book_hospital_appointment(
             patient_name=clean_patient,
             patient_phone=clean_phone,
             appointment_date=target_date,
+            appointment_time=parsed_time,
             visit_type=str(visit_type or "new").strip().lower(),
             booking_source=src,
             chief_complaint=str(chief_complaint or "").strip(),
@@ -925,18 +966,31 @@ def book_hospital_appointment(
 
         fee_val = int(appt.consultation_fee) if appt.consultation_fee == int(appt.consultation_fee) else float(appt.consultation_fee)
         room_part = f" in {matched_doc.room_number}" if matched_doc.room_number else ""
+        time_slot_str = ""
+        if appt.appointment_time:
+            time_slot_str = f" at {_format_time_12h(appt.appointment_time)}"
+        else:
+            # Include matching weekday OPD window if doctor has a schedule for target_date
+            weekday_code = target_date.strftime("%a").lower()[:3]
+            day_sched = next((s for s in matched_doc.schedules.all() if s.is_active and s.day_of_week == weekday_code), None)
+            if day_sched:
+                time_slot_str = f" ({_format_time_12h(day_sched.start_time)} to {_format_time_12h(day_sched.end_time)})"
+
         confirmation = (
             f"Appointment confirmed for {appt.patient_name} with {matched_doc.full_name} on "
-            f"{appt.appointment_date.isoformat()}. Your Token Number is {appt.token_number}, "
+            f"{appt.appointment_date.isoformat()}{time_slot_str}. Your Token Number is {appt.token_number}, "
             f"consultation fee is Rs. {fee_val}{room_part}."
         )
         return {
             "success": True,
             "appointment_id": appt.id,
+            "patient_id": appt.patient_id,
+            "patient_mrn": appt.patient.mrn if appt.patient else "",
             "token_number": appt.token_number,
             "doctor_name": matched_doc.full_name,
             "department_name": appt.department.name if appt.department else "",
             "appointment_date": appt.appointment_date.isoformat(),
+            "appointment_time": _format_time_12h(appt.appointment_time) if appt.appointment_time else "",
             "consultation_fee": fee_val,
             "room_number": matched_doc.room_number or "",
             "booking_source": appt.booking_source,
@@ -2854,9 +2908,10 @@ def _generate_agent_reply(
                         tool_result = book_hospital_appointment(
                             company=company,
                             doctor_name=fn_args.get("doctor_name", ""),
-                            patient_name=fn_args.get("patient_name") or customer_name,
+                            patient_name=fn_args.get("patient_name") or "",
                             patient_phone=fn_args.get("patient_phone") or sender_phone,
                             appointment_date=fn_args.get("appointment_date"),
+                            appointment_time=fn_args.get("appointment_time"),
                             visit_type=fn_args.get("visit_type") or "new",
                             chief_complaint=fn_args.get("chief_complaint", ""),
                             booking_source=src_channel,

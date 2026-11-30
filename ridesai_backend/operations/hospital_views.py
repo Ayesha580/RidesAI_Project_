@@ -7,6 +7,7 @@ Lab / Diagnostic Test Bookings, and real-time Hospital Operations Summary.
 from datetime import datetime, timedelta
 from decimal import Decimal
 import math
+from typing import Optional
 
 from django.db import IntegrityError, transaction
 from django.db.models import Max, Q, Sum
@@ -367,8 +368,10 @@ def _serialize_bed(bed: HospitalBed) -> dict:
         "bed_number": bed.bed_number,
         "status": bed.status,
         "status_label": bed.get_status_display(),
-        "current_patient_name": bed.current_patient_name or "",
-        "current_patient_phone": bed.current_patient_phone or "",
+        "patient_id": bed.patient_id,
+        "patient_mrn": bed.patient.mrn if bed.patient else "",
+        "current_patient_name": bed.current_patient_name or (bed.patient.full_name if bed.patient else ""),
+        "current_patient_phone": bed.current_patient_phone or (bed.patient.phone if bed.patient else ""),
         "admitted_at": bed.admitted_at.isoformat() if bed.admitted_at else None,
         "attending_doctor": bed.attending_doctor or "",
         "admission_notes": bed.admission_notes or "",
@@ -412,6 +415,8 @@ def _serialize_admission(adm: HospitalAdmission) -> dict:
         "bed_id": adm.bed_id,
         "bed_number": adm.bed.bed_number if adm.bed else "",
         "ward_name": adm.bed.ward.name if (adm.bed and adm.bed.ward) else "",
+        "patient_id": adm.patient_id,
+        "patient_mrn": adm.patient.mrn if adm.patient else "",
         "patient_name": adm.patient_name,
         "patient_phone": adm.patient_phone or "",
         "attending_doctor": adm.attending_doctor or "",
@@ -723,11 +728,30 @@ class HospitalBedAdmitAPIView(HospitalBaseAPIView):
         if not company:
             return Response({"detail": "No company associated with this account."}, status=403)
 
-        patient_name = str(request.data.get("patient_name") or "").strip()[:160]
-        if not patient_name:
-            return Response({"patient_name": "Patient name is required."}, status=400)
+        patient_obj = None
+        patient_id = request.data.get("patient_id") or request.data.get("patient")
+        if patient_id:
+            patient_obj = HospitalPatient.objects.filter(company=company, pk=patient_id).first()
+            if not patient_obj:
+                return Response({"patient_id": "Patient not found in your hospital."}, status=404)
 
-        patient_phone = str(request.data.get("patient_phone") or "").strip()[:40]
+        patient_name = str(
+            request.data.get("patient_name") or (patient_obj.full_name if patient_obj else "")
+        ).strip()[:160]
+        if not patient_name:
+            return Response({"patient_name": "Select a registered patient or enter a patient name."}, status=400)
+
+        patient_phone = str(
+            request.data.get("patient_phone") or (patient_obj.phone if patient_obj else "")
+        ).strip()[:40]
+        if not patient_obj and patient_phone:
+            norm = _normalize_phone_digits(patient_phone)
+            if norm:
+                for p in HospitalPatient.objects.filter(company=company).only("id", "phone", "full_name", "mrn"):
+                    if _normalize_phone_digits(p.phone) == norm or p.phone == patient_phone:
+                        patient_obj = p
+                        break
+
         attending_doctor = str(request.data.get("attending_doctor") or "").strip()[:160]
         diagnosis = str(request.data.get("diagnosis") or "").strip()
         notes = str(request.data.get("notes") or request.data.get("admission_notes") or "").strip()
@@ -745,6 +769,7 @@ class HospitalBedAdmitAPIView(HospitalBaseAPIView):
                 )
             now_ts = timezone.now()
             bed.status = HospitalBed.STATUS_OCCUPIED
+            bed.patient = patient_obj
             bed.current_patient_name = patient_name
             bed.current_patient_phone = patient_phone
             bed.attending_doctor = attending_doctor
@@ -753,6 +778,7 @@ class HospitalBedAdmitAPIView(HospitalBaseAPIView):
             bed.save(
                 update_fields=[
                     "status",
+                    "patient",
                     "current_patient_name",
                     "current_patient_phone",
                     "attending_doctor",
@@ -764,6 +790,7 @@ class HospitalBedAdmitAPIView(HospitalBaseAPIView):
             admission = HospitalAdmission.objects.create(
                 company=company,
                 bed=bed,
+                patient=patient_obj,
                 patient_name=patient_name,
                 patient_phone=patient_phone,
                 attending_doctor=attending_doctor,
@@ -850,6 +877,7 @@ class HospitalBedDischargeAPIView(HospitalBaseAPIView):
                 )
 
             bed.status = HospitalBed.STATUS_CLEANING
+            bed.patient = None
             bed.current_patient_name = ""
             bed.current_patient_phone = ""
             bed.attending_doctor = ""
@@ -858,6 +886,7 @@ class HospitalBedDischargeAPIView(HospitalBaseAPIView):
             bed.save(
                 update_fields=[
                     "status",
+                    "patient",
                     "current_patient_name",
                     "current_patient_phone",
                     "attending_doctor",
@@ -1309,6 +1338,8 @@ def _serialize_appointment(appt: HospitalAppointment) -> dict:
         "department_name": appt.department.name if appt.department else (
             appt.doctor.department.name if (appt.doctor and appt.doctor.department) else ""
         ),
+        "patient_id": appt.patient_id,
+        "patient_mrn": appt.patient.mrn if appt.patient else "",
         "patient_name": appt.patient_name,
         "patient_phone": appt.patient_phone,
         "patient_age": appt.patient_age,
@@ -1333,6 +1364,68 @@ def _serialize_appointment(appt: HospitalAppointment) -> dict:
     }
 
 
+def find_or_create_hospital_patient(
+    *,
+    company,
+    full_name: str,
+    phone: str,
+    age=None,
+    gender: str = "",
+) -> Optional[HospitalPatient]:
+    """
+    Looks up an existing HospitalPatient in `company` by normalized phone number.
+    If not found (and full_name + phone are provided), atomically creates one with an MRN.
+    """
+    clean_name = str(full_name or "").strip()[:255]
+    clean_phone = str(phone or "").strip()[:50]
+    if not company or not clean_phone:
+        return None
+
+    norm_phone = _normalize_phone_digits(clean_phone)
+    existing = HospitalPatient.objects.filter(company=company, phone=clean_phone).first()
+    if not existing and norm_phone:
+        for p in HospitalPatient.objects.filter(company=company).only("id", "phone", "age", "gender"):
+            if _normalize_phone_digits(p.phone) == norm_phone:
+                existing = HospitalPatient.objects.get(pk=p.pk)
+                break
+
+    if existing:
+        upd = []
+        if age is not None and existing.age is None:
+            existing.age = age
+            upd.append("age")
+        clean_gender = str(gender or "").strip().lower()
+        if clean_gender in {c[0] for c in HospitalPatient.GENDER_CHOICES} and not existing.gender:
+            existing.gender = clean_gender
+            upd.append("gender")
+        if upd:
+            existing.save(update_fields=upd + ["updated_at"])
+        return existing
+
+    if not clean_name:
+        return None
+
+    clean_gender = str(gender or "").strip().lower()
+    if clean_gender not in {c[0] for c in HospitalPatient.GENDER_CHOICES}:
+        clean_gender = ""
+
+    with transaction.atomic():
+        Company.objects.select_for_update().get(pk=company.pk)
+        # Re-check inside lock
+        recheck = HospitalPatient.objects.filter(company=company, phone=clean_phone).first()
+        if recheck:
+            return recheck
+        mrn = _next_sequential_code(company, HospitalPatient, "mrn", "MRN")
+        return HospitalPatient.objects.create(
+            company=company,
+            mrn=mrn,
+            full_name=clean_name,
+            phone=clean_phone,
+            age=age,
+            gender=clean_gender,
+        )
+
+
 def create_hospital_appointment_atomic(
     *,
     company,
@@ -1342,6 +1435,7 @@ def create_hospital_appointment_atomic(
     appointment_date,
     appointment_time=None,
     department=None,
+    patient=None,
     patient_age=None,
     patient_gender: str = "",
     visit_type: str = HospitalAppointment.VISIT_NEW,
@@ -1353,7 +1447,8 @@ def create_hospital_appointment_atomic(
 ) -> HospitalAppointment:
     """
     Atomically assigns the next sequential daily token_number for (company, doctor, appointment_date)
-    by locking the parent HospitalDoctor row inside transaction.atomic().
+    by locking the parent HospitalDoctor row inside transaction.atomic(), and automatically
+    links or creates a HospitalPatient EMR profile with an MRN by normalized phone.
     """
     valid_visit = {c[0] for c in HospitalAppointment.VISIT_TYPE_CHOICES}
     vt = visit_type if visit_type in valid_visit else HospitalAppointment.VISIT_NEW
@@ -1363,6 +1458,16 @@ def create_hospital_appointment_atomic(
 
     valid_src = {c[0] for c in HospitalAppointment.BOOKING_SOURCE_CHOICES}
     src = booking_source if booking_source in valid_src else HospitalAppointment.SOURCE_WALK_IN
+
+    linked_patient = patient
+    if linked_patient is None and str(patient_phone or "").strip():
+        linked_patient = find_or_create_hospital_patient(
+            company=company,
+            full_name=patient_name,
+            phone=patient_phone,
+            age=patient_age,
+            gender=patient_gender,
+        )
 
     with transaction.atomic():
         locked_doc = HospitalDoctor.objects.select_for_update().get(
@@ -1397,6 +1502,7 @@ def create_hospital_appointment_atomic(
             company=company,
             doctor=locked_doc,
             department=resolved_dept,
+            patient=linked_patient,
             patient_name=str(patient_name).strip()[:255],
             patient_phone=str(patient_phone or "").strip()[:50],
             patient_age=patient_age,
@@ -1412,7 +1518,7 @@ def create_hospital_appointment_atomic(
             chief_complaint=str(chief_complaint or "").strip(),
             notes=str(notes or "").strip(),
         )
-    return HospitalAppointment.objects.select_related("doctor", "doctor__department", "department").get(pk=appt.pk)
+    return HospitalAppointment.objects.select_related("doctor", "doctor__department", "department", "patient").get(pk=appt.pk)
 
 
 class HospitalAppointmentsAPIView(HospitalBaseAPIView):
@@ -1949,31 +2055,50 @@ class HospitalPatientDetailAPIView(HospitalBaseAPIView):
             .select_related("doctor", "doctor__department", "patient")
             .order_by("-created_at")[:50]
         )
+        lab_qs = (
+            HospitalLabOrder.objects.filter(company=company, patient=patient)
+            .select_related("patient", "doctor", "doctor__department", "test", "company")
+            .order_by("-created_at")[:50]
+        )
 
-        # Match OPD appointments & IPD admissions by phone (exact or last 10 digits)
+        # Match OPD appointments & IPD admissions by FK link OR normalized phone
         norm_phone = _normalize_phone_digits(patient.phone)
         appt_qs = HospitalAppointment.objects.filter(company=company).select_related(
-            "doctor", "doctor__department", "department"
+            "doctor", "doctor__department", "department", "patient"
         )
-        adm_qs = HospitalAdmission.objects.filter(company=company).select_related("bed__ward")
+        adm_qs = HospitalAdmission.objects.filter(company=company).select_related("bed__ward", "patient")
 
-        if norm_phone:
-            appts = [
-                a for a in appt_qs.order_by("-appointment_date", "-token_number")[:100]
-                if _normalize_phone_digits(a.patient_phone) == norm_phone or a.patient_phone == patient.phone
-            ][:30]
-            adms = [
-                a for a in adm_qs.order_by("-admitted_at")[:100]
-                if _normalize_phone_digits(a.patient_phone) == norm_phone or a.patient_phone == patient.phone
-            ][:20]
-        else:
-            appts = list(appt_qs.filter(patient_phone=patient.phone).order_by("-appointment_date")[:30])
-            adms = list(adm_qs.filter(patient_phone=patient.phone).order_by("-admitted_at")[:20])
+        appts = [
+            a for a in appt_qs.order_by("-appointment_date", "-token_number")[:120]
+            if a.patient_id == patient.id
+            or (norm_phone and _normalize_phone_digits(a.patient_phone) == norm_phone)
+            or (patient.phone and a.patient_phone == patient.phone)
+        ][:30]
+        adms = [
+            a for a in adm_qs.order_by("-admitted_at")[:120]
+            if a.patient_id == patient.id
+            or (norm_phone and _normalize_phone_digits(a.patient_phone) == norm_phone)
+            or (patient.phone and a.patient_phone == patient.phone)
+        ][:20]
+
+        current_bed_obj = (
+            HospitalBed.objects.filter(company=company, status=HospitalBed.STATUS_OCCUPIED)
+            .select_related("ward", "patient")
+            .filter(Q(patient=patient) | (Q(current_patient_phone=patient.phone) if patient.phone else Q(pk__in=[])))
+            .first()
+        )
+        if not current_bed_obj and norm_phone:
+            for b in HospitalBed.objects.filter(company=company, status=HospitalBed.STATUS_OCCUPIED).select_related("ward", "patient"):
+                if _normalize_phone_digits(b.current_patient_phone) == norm_phone:
+                    current_bed_obj = b
+                    break
 
         payload = _serialize_hospital_patient(patient, prescriptions_count=rx_qs.count())
         payload["prescriptions"] = [_serialize_hospital_prescription(rx, include_print_meta=True) for rx in rx_qs]
+        payload["lab_orders"] = [_serialize_lab_order(o, include_print_meta=True) for o in lab_qs]
         payload["appointments"] = [_serialize_appointment(a) for a in appts]
         payload["admissions"] = [_serialize_admission(a) for a in adms]
+        payload["current_bed"] = _serialize_bed(current_bed_obj) if current_bed_obj else None
         return Response(payload, status=200)
 
     def patch(self, request, pk: int):

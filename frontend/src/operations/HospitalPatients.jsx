@@ -463,6 +463,19 @@ export default function HospitalPatients({ staff = false }) {
               </div>
             )}
 
+            {/* Current IPD Ward & Bed Banner */}
+            {emrPatient.current_bed && (
+              <div style={{ background: "#fdf4ff", border: `1.5px solid ${ACCENT}`, borderRadius: 12, padding: 12, display: "grid", gap: 4, fontSize: 12.5, color: "#86198f" }}>
+                <div style={{ fontWeight: 800 }}>
+                  🛏️ Currently Admitted — {emrPatient.current_bed.ward_name} (Bed {emrPatient.current_bed.bed_number})
+                </div>
+                <div>
+                  {emrPatient.current_bed.attending_doctor ? `Attending: Dr. ${emrPatient.current_bed.attending_doctor} • ` : ""}
+                  Admitted: {formatDate(emrPatient.current_bed.admitted_at)}
+                </div>
+              </div>
+            )}
+
             {/* Demographics Summary */}
             <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 12, padding: 12, fontSize: 12.5, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               <div><strong>CNIC:</strong> {emrPatient.cnic || "—"}</div>
@@ -471,9 +484,10 @@ export default function HospitalPatients({ staff = false }) {
             </div>
 
             {/* EMR Sub-Tabs */}
-            <div style={{ display: "flex", gap: 8, borderBottom: "1px solid #e2e8f0", paddingBottom: 10 }}>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", borderBottom: "1px solid #e2e8f0", paddingBottom: 10 }}>
               {[
                 { key: "prescriptions", label: `💊 Prescriptions (${(emrPatient.prescriptions || []).length})` },
+                { key: "lab_orders", label: `🧪 Lab Orders (${(emrPatient.lab_orders || []).length})` },
                 { key: "appointments", label: `📅 OPD Visits (${(emrPatient.appointments || []).length})` },
                 { key: "admissions", label: `🛏️ IPD Admissions (${(emrPatient.admissions || []).length})` },
               ].map((t) => (
@@ -515,6 +529,24 @@ export default function HospitalPatients({ staff = false }) {
                         <strong>Medicines ({rx.medications_count}):</strong>{" "}
                         {(rx.medications || []).map((m) => `${m.name} (${m.frequency || m.dosage || ""})`).join(", ") || "—"}
                       </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : emrTab === "lab_orders" ? (
+              (emrPatient.lab_orders || []).length === 0 ? (
+                <div style={{ padding: 24, textAlign: "center", color: "#94a3b8", fontSize: 13 }}>No diagnostic lab orders recorded yet.</div>
+              ) : (
+                <div style={{ display: "grid", gap: 8 }}>
+                  {emrPatient.lab_orders.map((o) => (
+                    <div key={o.id} style={{ border: "1px solid #e2e8f0", borderRadius: 10, padding: 10, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                      <div>
+                        <strong>{o.order_number} — {o.test_name}</strong>
+                        <div style={{ fontSize: 11.5, color: "#64748b" }}>
+                          {formatDate(o.created_at)} • Result: {o.result_value || "Pending"} ({o.result_flag_label})
+                        </div>
+                      </div>
+                      <span style={{ fontWeight: 700, color: "#475569" }}>{o.status_label}</span>
                     </div>
                   ))}
                 </div>
