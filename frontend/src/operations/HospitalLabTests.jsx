@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
 import { hospitalApi } from "../api/operationsApi";
@@ -70,6 +71,7 @@ const EMPTY_ORDER = {
 
 export default function HospitalLabTests({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState("orders"); // "orders" | "catalog"
 
   const [orders, setOrders] = useState([]);
@@ -169,6 +171,22 @@ export default function HospitalLabTests({ staff = false }) {
   useEffect(() => {
     loadMeta();
   }, [loadMeta]);
+
+  // If navigated from Appointments Quick Action with ?patient_id=&doctor_id=
+  useEffect(() => {
+    const prePatId = searchParams.get("patient_id");
+    const preDocId = searchParams.get("doctor_id") || "";
+    if (prePatId) {
+      setTab("orders");
+      setOrderForm({
+        ...EMPTY_ORDER,
+        patient_id: String(prePatId),
+        doctor_id: String(preDocId),
+      });
+      setShowOrderModal(true);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     if (tab === "orders") loadOrders();

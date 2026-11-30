@@ -105,13 +105,15 @@ export default function HospitalPrescriptions({ staff = false }) {
     loadPrescriptions();
   }, [loadPrescriptions]);
 
-  // If navigated from Patient 360° EMR with ?patient_id=...
+  // If navigated from Patient 360° EMR or Appointments Quick Action with ?patient_id=&doctor_id=
   useEffect(() => {
     const prePatId = searchParams.get("patient_id");
+    const preDocId = searchParams.get("doctor_id") || "";
     if (prePatId) {
       setForm({
         ...EMPTY_RX_FORM,
         patient_id: String(prePatId),
+        doctor_id: String(preDocId),
         medications: [{ ...EMPTY_MED }],
       });
       setShowWriteModal(true);

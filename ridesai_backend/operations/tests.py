@@ -9551,3 +9551,149 @@ class HospitalEvolutionWebhookTests(TestCase):
         self.assertEqual(stale_res.status_code, 200)
         self.assertEqual(stale_res.json().get("ignored"), "stale_message")
         self.assertEqual(mock_dispatch.call_count, 1)
+
+
+class HospitalUnifiedJourneyTests(TestCase):
+    """Tests unified Hospital Patient Journey: Appointment auto-MRN, Bed allocation link, and Patient 360° EMR."""
+
+    def setUp(self):
+        from operations.models import HospitalDepartment, HospitalDoctor, HospitalWard, HospitalBed
+        self.client = APIClient()
+        self.hospital = Company.objects.create(
+            name="HospitalCare Unified Journey",
+            business_type="hospital",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner = User.objects.create_user(
+            username="hosp_unified_owner",
+            email="hosp_unified@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.hospital,
+        )
+        self.dept = HospitalDepartment.objects.create(
+            company=self.hospital, name="Cardiology", code="CARD", is_active=True
+        )
+        self.doc = HospitalDoctor.objects.create(
+            company=self.hospital,
+            department=self.dept,
+            full_name="Dr. Ayesha Khan",
+            specialization="Cardiologist",
+            consultation_fee=Decimal("2500.00"),
+            is_active=True,
+        )
+        self.ward = HospitalWard.objects.create(
+            company=self.hospital,
+            department=self.dept,
+            name="Cardiac ICU",
+            ward_type=HospitalWard.WARD_ICU,
+            daily_bed_rate=Decimal("12000.00"),
+        )
+        self.bed = HospitalBed.objects.create(
+            company=self.hospital,
+            ward=self.ward,
+            bed_number="CICU-01",
+            status=HospitalBed.STATUS_AVAILABLE,
+        )
+        self.client.force_authenticate(user=self.owner)
+
+    def test_appointment_auto_creates_patient_and_bed_reflects_in_patient_360(self):
+        from operations.models import HospitalPatient
+
+        # 1. Creating appointment for a brand-new phone auto-creates & links HospitalPatient with MRN
+        r1 = self.client.post(
+            "/api/operations/hospital/appointments/",
+            {
+                "doctor_id": self.doc.id,
+                "patient_name": "Bilal Siddiqui",
+                "patient_phone": "03005556677",
+                "patient_age": 38,
+                "patient_gender": "male",
+                "chief_complaint": "Chest tightness",
+            },
+            format="json",
+        )
+        self.assertEqual(r1.status_code, 201)
+        a1 = r1.json()
+        self.assertIsNotNone(a1["patient_id"])
+        self.assertEqual(a1["patient_mrn"], "MRN-0001")
+        patient_id = a1["patient_id"]
+
+        # Second appointment with +92 normalized format reuses the exact same HospitalPatient (no duplicate)
+        r2 = self.client.post(
+            "/api/operations/hospital/appointments/",
+            {
+                "doctor_id": self.doc.id,
+                "patient_name": "Bilal Siddiqui",
+                "patient_phone": "+923005556677",
+                "visit_type": "follow_up",
+            },
+            format="json",
+        )
+        self.assertEqual(r2.status_code, 201)
+        self.assertEqual(r2.json()["patient_id"], patient_id)
+        self.assertEqual(HospitalPatient.objects.filter(company=self.hospital).count(), 1)
+
+        # 2. Order a Lab Test & Admit Patient to Bed using patient_id
+        lab_res = self.client.post(
+            "/api/operations/hospital/lab-orders/",
+            {"patient_id": patient_id, "doctor_id": self.doc.id, "test_name": "ECG 12-Lead", "fee": 800},
+            format="json",
+        )
+        self.assertEqual(lab_res.status_code, 201)
+
+        admit_res = self.client.post(
+            f"/api/operations/hospital/beds/{self.bed.id}/admit/",
+            {"patient_id": patient_id, "attending_doctor": "Dr. Ayesha Khan", "diagnosis": "Observation"},
+            format="json",
+        )
+        self.assertEqual(admit_res.status_code, 201)
+        self.assertEqual(admit_res.json()["bed"]["patient_id"], patient_id)
+        self.assertEqual(admit_res.json()["bed"]["current_patient_name"], "Bilal Siddiqui")
+
+        # 3. Patient 360° EMR View shows current_bed, admissions, appointments, and lab_orders
+        emr = self.client.get(f"/api/operations/hospital/patients/{patient_id}/").json()
+        self.assertEqual(emr["mrn"], "MRN-0001")
+        self.assertIsNotNone(emr["current_bed"])
+        self.assertEqual(emr["current_bed"]["bed_number"], "CICU-01")
+        self.assertEqual(emr["current_bed"]["ward_name"], "Cardiac ICU")
+        self.assertEqual(len(emr["admissions"]), 1)
+        self.assertEqual(len(emr["appointments"]), 2)
+        self.assertEqual(len(emr["lab_orders"]), 1)
+
+    def test_ai_booking_requires_explicit_patient_full_name_before_creating_appointment(self):
+        from operations.models import HospitalAppointment
+        from operations.whatsapp_agent import book_hospital_appointment
+
+        # 1. Missing or placeholder patient_name must NOT create an appointment
+        for bad_name in ("", "Guest", "Patient", "WhatsApp User", "unknown"):
+            res = book_hospital_appointment(
+                company=self.hospital,
+                doctor_name="Cardiology",
+                patient_name=bad_name,
+                patient_phone="03007778899",
+                appointment_time="10:30 AM",
+                booking_source="whatsapp_ai",
+            )
+            self.assertFalse(res["success"])
+            self.assertTrue(res.get("needs_patient_name"))
+            self.assertIn("patient's full name", res["error"])
+        self.assertEqual(HospitalAppointment.objects.filter(company=self.hospital).count(), 0)
+
+        # 2. Once real patient full name is provided, booking succeeds with time slot & MRN
+        ok_res = book_hospital_appointment(
+            company=self.hospital,
+            doctor_name="Cardiology",
+            patient_name="Zainab Fatima",
+            patient_phone="03007778899",
+            appointment_time="10:30 AM",
+            booking_source="whatsapp_ai",
+        )
+        self.assertTrue(ok_res["success"])
+        self.assertEqual(ok_res["token_number"], 1)
+        self.assertEqual(ok_res["appointment_time"], "10:30 AM")
+        self.assertIn("10:30 AM", ok_res["confirmation_message"])
+        self.assertIn("Zainab Fatima", ok_res["confirmation_message"])
+        self.assertEqual(HospitalAppointment.objects.filter(company=self.hospital).count(), 1)

@@ -1577,6 +1577,13 @@ class HospitalBed(models.Model):
         default=STATUS_AVAILABLE,
         db_index=True,
     )
+    patient = models.ForeignKey(
+        "HospitalPatient",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="bed_allocations",
+    )
     current_patient_name = models.CharField(max_length=160, blank=True, default="")
     current_patient_phone = models.CharField(max_length=40, blank=True, default="")
     admitted_at = models.DateTimeField(null=True, blank=True)
@@ -1618,6 +1625,13 @@ class HospitalAdmission(models.Model):
     )
     bed = models.ForeignKey(
         HospitalBed,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="admissions",
+    )
+    patient = models.ForeignKey(
+        "HospitalPatient",
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
@@ -1815,6 +1829,13 @@ class HospitalAppointment(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
         related_name="hospital_appointments",
+    )
+    patient = models.ForeignKey(
+        "HospitalPatient",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="appointments",
     )
     patient_name = models.CharField(max_length=255)
     patient_phone = models.CharField(max_length=50)

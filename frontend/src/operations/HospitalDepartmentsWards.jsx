@@ -68,8 +68,11 @@ export default function HospitalDepartmentsWards({ staff = false }) {
   const [toast, setToast] = useState("");
 
   // Modals
+  const [patients, setPatients] = useState([]);
+  const [patientSearch, setPatientSearch] = useState("");
   const [admitBedModal, setAdmitBedModal] = useState(null);
   const [admitForm, setAdmitForm] = useState({
+    patient_id: "",
     patient_name: "",
     patient_phone: "",
     attending_doctor: "",
@@ -112,12 +115,14 @@ export default function HospitalDepartmentsWards({ staff = false }) {
     if (!silent) setLoading(true);
     setError("");
     try {
-      const [wRes, dRes] = await Promise.all([
+      const [wRes, dRes, pRes] = await Promise.all([
         hospitalApi.listWards(),
         hospitalApi.listDepartments(),
+        hospitalApi.listPatients().catch(() => ({ data: { results: [] } })),
       ]);
       setWards(Array.isArray(wRes.data) ? wRes.data : []);
       setDepartments(Array.isArray(dRes.data) ? dRes.data : []);
+      setPatients(pRes.data?.results || []);
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not load wards & departments.");
     } finally {
@@ -135,10 +140,15 @@ export default function HospitalDepartmentsWards({ staff = false }) {
     setSaving(true);
     setError("");
     try {
-      await hospitalApi.admitBed(admitBedModal.id, admitForm);
+      const payload = {
+        ...admitForm,
+        patient_id: admitForm.patient_id ? Number(admitForm.patient_id) : undefined,
+      };
+      await hospitalApi.admitBed(admitBedModal.id, payload);
       showToast(`Admitted ${admitForm.patient_name} to Bed ${admitBedModal.bed_number}.`);
       setAdmitBedModal(null);
-      setAdmitForm({ patient_name: "", patient_phone: "", attending_doctor: "", diagnosis: "", notes: "" });
+      setPatientSearch("");
+      setAdmitForm({ patient_id: "", patient_name: "", patient_phone: "", attending_doctor: "", diagnosis: "", notes: "" });
       await loadAll(true);
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not admit patient.");
@@ -733,6 +743,53 @@ export default function HospitalDepartmentsWards({ staff = false }) {
             </div>
             <div style={{ fontSize: 12, color: "#64748b" }}>
               {admitBedModal.ward_name} • {formatMoney(admitBedModal.daily_bed_rate)}/day
+            </div>
+            <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 10, padding: 10, display: "grid", gap: 6 }}>
+              <label style={{ fontSize: 11.5, fontWeight: 700, color: "#475569" }}>
+                Select Registered Patient (EMR)
+              </label>
+              <input
+                type="text"
+                placeholder="Filter by Name, MRN, or Phone..."
+                value={patientSearch}
+                onChange={(e) => setPatientSearch(e.target.value)}
+                style={{ padding: "7px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5, background: "#fff" }}
+              />
+              <select
+                value={admitForm.patient_id}
+                onChange={(e) => {
+                  const pid = e.target.value;
+                  const p = patients.find((x) => String(x.id) === String(pid));
+                  if (p) {
+                    setAdmitForm((prev) => ({
+                      ...prev,
+                      patient_id: String(p.id),
+                      patient_name: p.full_name || "",
+                      patient_phone: p.phone || "",
+                    }));
+                  } else {
+                    setAdmitForm((prev) => ({ ...prev, patient_id: "" }));
+                  }
+                }}
+                style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5, background: "#fff" }}
+              >
+                <option value="">— Select Patient (or enter manually below) —</option>
+                {patients
+                  .filter((p) => {
+                    const q = patientSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      (p.full_name || "").toLowerCase().includes(q) ||
+                      (p.mrn || "").toLowerCase().includes(q) ||
+                      (p.phone || "").toLowerCase().includes(q)
+                    );
+                  })
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.full_name} — {p.mrn} — {p.phone}
+                    </option>
+                  ))}
+              </select>
             </div>
             <input
               required
