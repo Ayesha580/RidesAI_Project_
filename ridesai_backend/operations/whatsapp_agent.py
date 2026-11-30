@@ -466,6 +466,115 @@ TOOL_LOOKUP_GUEST_PROFILE = {
     },
 }
 
+TOOL_CHECK_MEDICINE_AVAILABILITY = {
+    "type": "function",
+    "function": {
+        "name": "check_medicine_availability",
+        "description": (
+            "Searches the pharmacy's live medicine inventory by brand name or generic salt/formula. "
+            "Returns non-expired stock quantity, price in Rs., dosage strength, whether a prescription (Rx) is required, "
+            "and in-stock same-salt alternatives if the requested brand is out of stock."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Medicine brand name, generic salt/formula, or SKU (e.g. 'Panadol', 'Paracetamol', 'Augmentin').",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+TOOL_CREATE_PHARMACY_ORDER = {
+    "type": "function",
+    "function": {
+        "name": "create_pharmacy_order",
+        "description": (
+            "Places a confirmed pharmacy order with atomic FIFO batch stock deduction (for OTC) or Rx compliance hold "
+            "('awaiting_rx' for Rx-required medicines). STRICT RULE: NEVER call this until the customer has explicitly "
+            "provided their full name (never use 'Guest' or WhatsApp profile name), confirmed their phone number, and "
+            "provided their delivery address (or specified 'pickup')."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "customer_name": {
+                    "type": "string",
+                    "description": "Customer's explicit full name provided in the conversation.",
+                },
+                "customer_phone": {
+                    "type": "string",
+                    "description": "Customer's confirmed contact phone number.",
+                },
+                "items": {
+                    "type": "array",
+                    "description": "List of medicines and quantities to order.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "medicine_name": {
+                                "type": "string",
+                                "description": "Brand or generic name of the medicine.",
+                            },
+                            "medicine_id": {
+                                "type": "integer",
+                                "description": "Optional exact PharmacyMedicine ID returned by check_medicine_availability.",
+                            },
+                            "quantity": {
+                                "type": "integer",
+                                "description": "Number of packs/units (minimum 1).",
+                            },
+                        },
+                        "required": ["quantity"],
+                    },
+                },
+                "order_type": {
+                    "type": "string",
+                    "enum": ["delivery", "pickup"],
+                    "description": "Fulfillment type: 'delivery' or 'pickup'.",
+                },
+                "delivery_address": {
+                    "type": "string",
+                    "description": "Full delivery address (required when order_type is 'delivery').",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional customer instructions or doctor name.",
+                },
+            },
+            "required": ["customer_name", "customer_phone", "items", "order_type"],
+        },
+    },
+}
+
+TOOL_CHECK_PHARMACY_ORDER_STATUS = {
+    "type": "function",
+    "function": {
+        "name": "check_pharmacy_order_status",
+        "description": (
+            "Checks the live status and item summary of a pharmacy order by order number (e.g. 'RXO-1001') "
+            "or customer phone number."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "order_number": {
+                    "type": "string",
+                    "description": "Optional pharmacy order number (e.g. 'RXO-1001').",
+                },
+                "customer_phone": {
+                    "type": "string",
+                    "description": "Optional customer phone number.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
 AGENT_TOOLS = [
     TOOL_GET_CATALOG_ITEMS,
     TOOL_GET_UPSELL_SUGGESTIONS,
@@ -511,14 +620,28 @@ CATEGORY_AGENT_PROFILES = {
         "role_desc": "licensed pharmacy assistant and medicine ordering support",
         "catalog_header": "MEDICINES & HEALTHCARE PRODUCTS",
         "instructions": (
-            "- Primary duty is answering inquiries about in-stock OTC medicines, wellness products, "
-            "and taking delivery orders for healthcare supplies.\n"
-            "- OTC MEDICINES (Rx Not Required): You may take orders directly via `create_order` once the customer confirms items and delivery address.\n"
-            "- PRESCRIPTION MEDICINES (Rx Required): You CANNOT directly place orders for prescription medicines. "
-            "Instead, call `submit_prescription_request` with the medicine names and customer details, and inform the customer that their prescription request has been registered and a licensed pharmacist will review and confirm it.\n"
-            "- Inform customers that prescription-only medicines require presenting a valid physical or digital doctor's prescription upon delivery."
+            "- Primary duty is checking real-time medicine stock, prices in Rs., dosage strengths, same-salt alternatives, "
+            "and placing confirmed pharmacy delivery or pickup orders.\n"
+            "- MEDICAL SAFETY RULE (STRICT): NEVER diagnose illnesses, suggest treatments, or prescribe/recommend Rx-only medicines. "
+            "Only share stock availability, price in Rs., dosage strength, and in-stock same-salt alternatives via `check_medicine_availability` when asked. "
+            "For symptoms or medical advice, politely advise consulting a qualified doctor.\n"
+            "- CUSTOMER IDENTITY RULE (STRICT): NEVER call `create_pharmacy_order` until the user has explicitly provided their FULL NAME "
+            "in the conversation (NEVER substitute the WhatsApp profile name, 'Guest', 'Customer', 'Valued Customer', or 'WhatsApp User'), "
+            "confirmed their contact phone number, and provided their delivery address (or confirmed pickup).\n"
+            "- RX COMPLIANCE RULE: Always check `requires_prescription` via `check_medicine_availability`. If ANY requested medicine requires a prescription (Rx), "
+            "inform the customer that a valid doctor's prescription photo is required, place the order via `create_pharmacy_order` (which holds it in `awaiting_rx` status without deducting stock), "
+            "and ask them to send a clear photo of their prescription right here on WhatsApp for pharmacist verification.\n"
+            "- ORDER TRACKING: Call `check_pharmacy_order_status` whenever the customer asks about their order status."
         ),
-        "tools": [TOOL_GET_CATALOG_ITEMS, TOOL_GET_UPSELL_SUGGESTIONS, TOOL_CREATE_ORDER, TOOL_CHECK_ORDER_STATUS, TOOL_SUBMIT_PRESCRIPTION_REQUEST, TOOL_LOG_UNANSWERED_QUESTION],
+        "tools": [
+            TOOL_CHECK_MEDICINE_AVAILABILITY,
+            TOOL_CREATE_PHARMACY_ORDER,
+            TOOL_CHECK_PHARMACY_ORDER_STATUS,
+            TOOL_SUBMIT_PRESCRIPTION_REQUEST,
+            TOOL_GET_CATALOG_ITEMS,
+            TOOL_CHECK_ORDER_STATUS,
+            TOOL_LOG_UNANSWERED_QUESTION,
+        ],
     },
     "hospital": {
         "key": "hospital",
@@ -999,6 +1122,271 @@ def book_hospital_appointment(
     except Exception as e:
         logger.error(f"[Hospital Agent] book_hospital_appointment error: {e}", exc_info=True)
         return {"success": False, "error": "Could not complete hospital appointment booking right now."}
+
+
+def check_medicine_availability(company: Company, query: str) -> Dict[str, Any]:
+    """
+    Searches PharmacyMedicine by brand_name, generic_name (salt), or SKU strictly scoped to `company`.
+    Computes live non-expired batch stock and suggests in-stock same-salt alternatives if out of stock.
+    """
+    try:
+        from django.db.models import Q
+        from operations.models import PharmacyMedicine
+
+        if not company:
+            return {"success": False, "error": "Pharmacy tenant context is missing."}
+
+        q = str(query or "").strip()
+        if not q:
+            return {"success": False, "error": "Please specify a medicine name or salt/generic name."}
+
+        today = timezone.localdate()
+        meds = list(
+            PharmacyMedicine.objects.filter(company=company, is_active=True)
+            .filter(Q(brand_name__icontains=q) | Q(generic_name__icontains=q) | Q(sku__icontains=q))
+            .prefetch_related("batches")
+            .order_by("brand_name")[:10]
+        )
+
+        def _non_expired_stock(med_obj) -> int:
+            return sum(
+                int(b.quantity_available or 0)
+                for b in med_obj.batches.all()
+                if b.expiry_date and b.expiry_date >= today and int(b.quantity_available or 0) > 0
+            )
+
+        if not meds:
+            return {
+                "success": True,
+                "found": False,
+                "query": q,
+                "matches": [],
+                "message": f"No medicine matching '{q}' was found in {company.name}'s inventory.",
+            }
+
+        matches = []
+        for med in meds:
+            avail = _non_expired_stock(med)
+            entry = {
+                "medicine_id": med.id,
+                "brand_name": med.brand_name,
+                "generic_name": med.generic_name,
+                "dosage_strength": med.dosage_strength or "",
+                "category": med.category,
+                "unit_price": float(med.unit_price or 0),
+                "requires_prescription": bool(med.requires_prescription),
+                "in_stock": avail > 0,
+                "available_stock": avail,
+            }
+            if avail <= 0 and (med.generic_name or "").strip():
+                salt = med.generic_name.strip()
+                alt_qs = (
+                    PharmacyMedicine.objects.filter(company=company, is_active=True, generic_name__iexact=salt)
+                    .exclude(pk=med.pk)
+                    .prefetch_related("batches")[:5]
+                )
+                alts = []
+                for alt in alt_qs:
+                    alt_stock = _non_expired_stock(alt)
+                    if alt_stock > 0:
+                        alts.append({
+                            "medicine_id": alt.id,
+                            "brand_name": alt.brand_name,
+                            "generic_name": alt.generic_name,
+                            "dosage_strength": alt.dosage_strength or "",
+                            "unit_price": float(alt.unit_price or 0),
+                            "requires_prescription": bool(alt.requires_prescription),
+                            "available_stock": alt_stock,
+                        })
+                entry["same_salt_alternatives"] = alts
+            matches.append(entry)
+
+        return {
+            "success": True,
+            "found": True,
+            "query": q,
+            "matches": matches,
+        }
+    except Exception as e:
+        logger.error(f"[Pharmacy Agent] check_medicine_availability error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not check medicine availability right now."}
+
+
+def create_pharmacy_order(
+    company: Company,
+    customer_name: str,
+    customer_phone: str,
+    items: List[Dict[str, Any]],
+    order_type: str = "delivery",
+    delivery_address: str = "",
+    source: str = "whatsapp",
+    notes: str = "",
+) -> Dict[str, Any]:
+    """
+    Validates explicit customer identity (rejects placeholder names), resolves medicines in `company`,
+    and delegates to `create_pharmacy_order_atomic` (FIFO deduction for OTC, awaiting_rx hold for Rx).
+    """
+    try:
+        from django.db.models import Q
+        from operations.models import PharmacyMedicine, PharmacyOrder
+        from operations.pharmacy_views import create_pharmacy_order_atomic
+
+        if not company:
+            return {"success": False, "error": "Pharmacy tenant context is missing."}
+
+        clean_name = str(customer_name or "").strip()
+        if not clean_name or clean_name.lower() in _PLACEHOLDER_PATIENT_NAMES or len(clean_name) < 2:
+            return {
+                "success": False,
+                "needs_customer_name": True,
+                "error": "Please ask the customer for their full name before placing the pharmacy order.",
+            }
+
+        clean_phone = str(customer_phone or "").strip()
+        if not clean_phone:
+            return {
+                "success": False,
+                "needs_customer_phone": True,
+                "error": "Please confirm the customer's contact phone number before placing the order.",
+            }
+
+        otype = str(order_type or "delivery").strip().lower()
+        if otype not in (PharmacyOrder.TYPE_DELIVERY, PharmacyOrder.TYPE_PICKUP, PharmacyOrder.TYPE_WALK_IN):
+            otype = PharmacyOrder.TYPE_DELIVERY
+
+        clean_addr = str(delivery_address or "").strip()
+        if otype == PharmacyOrder.TYPE_DELIVERY and not clean_addr:
+            return {
+                "success": False,
+                "needs_delivery_address": True,
+                "error": "Please ask the customer for their delivery address (or confirm if they prefer pickup).",
+            }
+
+        if not items or not isinstance(items, list):
+            return {"success": False, "error": "Please specify at least one medicine to order."}
+
+        resolved_payload = []
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            qty = max(1, int(row.get("quantity") or 1))
+            med = None
+            med_id = row.get("medicine_id")
+            if med_id:
+                med = PharmacyMedicine.objects.filter(company=company, pk=med_id, is_active=True).first()
+            if not med:
+                mname = str(row.get("medicine_name") or row.get("name") or "").strip()
+                if mname:
+                    med = (
+                        PharmacyMedicine.objects.filter(company=company, is_active=True)
+                        .filter(Q(brand_name__iexact=mname) | Q(brand_name__icontains=mname) | Q(generic_name__icontains=mname))
+                        .first()
+                    )
+            if not med:
+                return {
+                    "success": False,
+                    "error": f"Medicine '{row.get('medicine_name') or med_id}' was not found in {company.name}'s inventory.",
+                }
+            resolved_payload.append({"medicine_id": med.id, "quantity": qty})
+
+        src = PharmacyOrder.SRC_WEB_AGENT if source == "web_agent" else PharmacyOrder.SRC_WHATSAPP
+        pay_method = PharmacyOrder.METHOD_COD if otype == PharmacyOrder.TYPE_DELIVERY else PharmacyOrder.METHOD_CASH
+
+        order = create_pharmacy_order_atomic(
+            company=company,
+            items_payload=resolved_payload,
+            customer_name=clean_name,
+            customer_phone=clean_phone,
+            delivery_address=clean_addr,
+            order_type=otype,
+            source=src,
+            payment_status=PharmacyOrder.PAYMENT_UNPAID,
+            payment_method=pay_method,
+            notes=str(notes or "").strip(),
+        )
+
+        if order.status == PharmacyOrder.STATUS_AWAITING_RX:
+            msg = (
+                f"Order {order.order_number} has been created (Total: Rs. {int(order.total_amount)}) "
+                f"and is currently Awaiting Prescription Verification because it includes a prescription-only (Rx) medicine. "
+                f"Please send a clear photo of your doctor's prescription right here on WhatsApp so our pharmacist can approve and dispatch it."
+            )
+        else:
+            msg = (
+                f"Order {order.order_number} is confirmed for {order.customer_name} "
+                f"(Total: Rs. {int(order.total_amount)}, {order.get_order_type_display()})."
+            )
+
+        return {
+            "success": True,
+            "order_id": order.id,
+            "order_number": order.order_number,
+            "status": order.status,
+            "requires_rx": bool(order.requires_rx),
+            "stock_deducted": bool(order.stock_deducted),
+            "total_amount": float(order.total_amount or 0),
+            "confirmation_message": msg,
+        }
+    except ValueError as ve:
+        return {"success": False, "error": str(ve)}
+    except Exception as e:
+        logger.error(f"[Pharmacy Agent] create_pharmacy_order error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not place the pharmacy order right now."}
+
+
+def check_pharmacy_order_status(
+    company: Company,
+    order_number: str = "",
+    customer_phone: str = "",
+) -> Dict[str, Any]:
+    """Looks up a PharmacyOrder strictly scoped to `company` by order_number or normalized phone."""
+    try:
+        from operations.models import PharmacyOrder
+        from operations.pharmacy_views import _normalize_phone_digits
+
+        if not company:
+            return {"success": False, "error": "Pharmacy tenant context is missing."}
+
+        qs = PharmacyOrder.objects.filter(company=company).prefetch_related("items").order_by("-created_at")
+        order = None
+        clean_num = str(order_number or "").strip()
+        if clean_num:
+            order = qs.filter(order_number__iexact=clean_num).first()
+
+        if not order and customer_phone:
+            norm = _normalize_phone_digits(customer_phone)
+            if norm:
+                for cand in qs[:50]:
+                    if _normalize_phone_digits(cand.customer_phone) == norm:
+                        order = cand
+                        break
+
+        if not order:
+            return {
+                "success": True,
+                "found": False,
+                "message": "No matching pharmacy order was found.",
+            }
+
+        items_summary = [
+            {"medicine_name": it.medicine_name, "quantity": int(it.quantity), "line_total": float(it.line_total or 0)}
+            for it in order.items.all()
+        ]
+        return {
+            "success": True,
+            "found": True,
+            "order_number": order.order_number,
+            "status": order.status,
+            "status_label": order.get_status_display(),
+            "requires_rx": bool(order.requires_rx),
+            "total_amount": float(order.total_amount or 0),
+            "payment_status": order.payment_status,
+            "order_type": order.order_type,
+            "items": items_summary,
+        }
+    except Exception as e:
+        logger.error(f"[Pharmacy Agent] check_pharmacy_order_status error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not check pharmacy order status right now."}
 
 
 def execute_book_lab_test(
@@ -2887,6 +3275,29 @@ def _generate_agent_reply(
                             requested_items=fn_args.get("requested_items", ""),
                             customer_name=fn_args.get("customer_name") or customer_name,
                             notes=fn_args.get("notes", ""),
+                        )
+                    elif fn_name == "check_medicine_availability":
+                        tool_result = check_medicine_availability(
+                            company=company,
+                            query=fn_args.get("query", ""),
+                        )
+                    elif fn_name == "create_pharmacy_order":
+                        ph_src = "web_agent" if conversation_obj else "whatsapp"
+                        tool_result = create_pharmacy_order(
+                            company=company,
+                            customer_name=fn_args.get("customer_name") or "",
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
+                            items=fn_args.get("items") or [],
+                            order_type=fn_args.get("order_type") or "delivery",
+                            delivery_address=fn_args.get("delivery_address") or "",
+                            source=ph_src,
+                            notes=fn_args.get("notes") or "",
+                        )
+                    elif fn_name == "check_pharmacy_order_status":
+                        tool_result = check_pharmacy_order_status(
+                            company=company,
+                            order_number=fn_args.get("order_number") or "",
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
                         )
                     elif fn_name == "get_clinic_doctors":
                         tool_result = execute_get_clinic_doctors(

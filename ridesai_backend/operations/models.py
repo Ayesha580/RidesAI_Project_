@@ -2124,3 +2124,396 @@ class HospitalLabOrder(models.Model):
 
     def __str__(self):
         return f"{self.order_number} — {self.test_name} ({self.patient.full_name})"
+
+
+# ============================================================================
+# Pharmacy Vertical — Module 1: Medicine Inventory & Batches (Multi-Tenant)
+# ============================================================================
+
+class PharmacyMedicine(models.Model):
+    CAT_TABLET = "tablet"
+    CAT_CAPSULE = "capsule"
+    CAT_SYRUP = "syrup"
+    CAT_INJECTION = "injection"
+    CAT_OINTMENT = "ointment"
+    CAT_DROPS = "drops"
+    CAT_DEVICE = "device"
+    CAT_OTC = "otc"
+    CAT_OTHER = "other"
+
+    CATEGORY_CHOICES = [
+        (CAT_TABLET, "Tablet"),
+        (CAT_CAPSULE, "Capsule"),
+        (CAT_SYRUP, "Syrup"),
+        (CAT_INJECTION, "Injection"),
+        (CAT_OINTMENT, "Ointment"),
+        (CAT_DROPS, "Drops"),
+        (CAT_DEVICE, "Medical Device"),
+        (CAT_OTC, "OTC"),
+        (CAT_OTHER, "Other"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="pharmacy_medicines",
+        db_index=True,
+    )
+    brand_name = models.CharField(max_length=255)
+    generic_name = models.CharField(max_length=255, blank=True, default="")
+    sku = models.CharField(max_length=64)
+    category = models.CharField(max_length=24, choices=CATEGORY_CHOICES, default=CAT_TABLET)
+    manufacturer = models.CharField(max_length=160, blank=True, default="")
+    dosage_strength = models.CharField(max_length=80, blank=True, default="")
+    requires_prescription = models.BooleanField(default=False)
+    reorder_level = models.PositiveIntegerField(default=10)
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("brand_name", "id")
+        indexes = [
+            models.Index(fields=["company", "category", "is_active"], name="op_pmed_comp_cat_act_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "sku"],
+                name="unique_pharmacy_med_sku_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.brand_name} ({self.dosage_strength or self.sku})"
+
+    @property
+    def total_stock(self) -> int:
+        return sum(int(b.quantity_available or 0) for b in self.batches.all())
+
+    @property
+    def is_low_stock(self) -> bool:
+        return self.total_stock <= int(self.reorder_level or 0)
+
+    @property
+    def nearest_expiry(self):
+        dates = [b.expiry_date for b in self.batches.all() if (b.quantity_available or 0) > 0 and b.expiry_date]
+        return min(dates) if dates else None
+
+    @property
+    def expiring_soon(self) -> bool:
+        return any(b.expiring_soon and (b.quantity_available or 0) > 0 for b in self.batches.all())
+
+    @property
+    def is_expired(self) -> bool:
+        return any(b.is_expired and (b.quantity_available or 0) > 0 for b in self.batches.all())
+
+
+class PharmacyBatch(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="pharmacy_batches",
+        db_index=True,
+    )
+    medicine = models.ForeignKey(
+        PharmacyMedicine,
+        on_delete=models.CASCADE,
+        related_name="batches",
+    )
+    batch_number = models.CharField(max_length=80)
+    expiry_date = models.DateField(db_index=True)
+    quantity_available = models.PositiveIntegerField(default=0)
+    cost_price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    retail_price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    supplier_name = models.CharField(max_length=160, blank=True, default="")
+    received_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ("expiry_date", "id")
+        indexes = [
+            models.Index(fields=["company", "expiry_date"], name="op_pbat_comp_exp_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.medicine.brand_name} — Batch {self.batch_number} (exp {self.expiry_date})"
+
+    @property
+    def is_expired(self) -> bool:
+        if not self.expiry_date:
+            return False
+        return self.expiry_date < timezone.localdate()
+
+    @property
+    def expiring_soon(self) -> bool:
+        if not self.expiry_date:
+            return False
+        from datetime import timedelta
+        today = timezone.localdate()
+        return today <= self.expiry_date <= (today + timedelta(days=30))
+
+
+# ============================================================================
+# Pharmacy Vertical — Modules 2–4: Orders/POS, Rx Verification & Customers/Refills
+# ============================================================================
+
+class PharmacyCustomer(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="pharmacy_customers",
+        db_index=True,
+    )
+    full_name = models.CharField(max_length=255)
+    phone = models.CharField(max_length=50)
+    email = models.EmailField(blank=True, default="")
+    address = models.TextField(blank=True, default="")
+    allergies = models.TextField(blank=True, default="")
+    chronic_conditions = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "full_name")
+        indexes = [
+            models.Index(fields=["company", "phone"], name="op_pcust_comp_phone_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.full_name} ({self.phone})"
+
+
+class PharmacyOrder(models.Model):
+    TYPE_WALK_IN = "walk_in"
+    TYPE_DELIVERY = "delivery"
+    TYPE_PICKUP = "pickup"
+    ORDER_TYPE_CHOICES = [
+        (TYPE_WALK_IN, "Walk-in"),
+        (TYPE_DELIVERY, "Delivery"),
+        (TYPE_PICKUP, "Pickup"),
+    ]
+
+    SRC_POS = "pos"
+    SRC_WHATSAPP = "whatsapp"
+    SRC_WEB_AGENT = "web_agent"
+    SRC_DASHBOARD = "dashboard"
+    SOURCE_CHOICES = [
+        (SRC_POS, "POS"),
+        (SRC_WHATSAPP, "WhatsApp AI"),
+        (SRC_WEB_AGENT, "Web Voice AI"),
+        (SRC_DASHBOARD, "Dashboard"),
+    ]
+
+    STATUS_PENDING = "pending"
+    STATUS_AWAITING_RX = "awaiting_rx"
+    STATUS_RX_APPROVED = "rx_approved"
+    STATUS_PACKED = "packed"
+    STATUS_OUT_FOR_DELIVERY = "out_for_delivery"
+    STATUS_COMPLETED = "completed"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_RX_REJECTED = "rx_rejected"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending"),
+        (STATUS_AWAITING_RX, "Awaiting Rx"),
+        (STATUS_RX_APPROVED, "Rx Approved"),
+        (STATUS_PACKED, "Packed"),
+        (STATUS_OUT_FOR_DELIVERY, "Out for Delivery"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_CANCELLED, "Cancelled"),
+        (STATUS_RX_REJECTED, "Rx Rejected"),
+    ]
+
+    PAYMENT_UNPAID = "unpaid"
+    PAYMENT_PAID = "paid"
+    PAYMENT_STATUS_CHOICES = [
+        (PAYMENT_UNPAID, "Unpaid"),
+        (PAYMENT_PAID, "Paid"),
+    ]
+
+    METHOD_CASH = "cash"
+    METHOD_CARD = "card"
+    METHOD_ONLINE = "online"
+    METHOD_COD = "cod"
+    PAYMENT_METHOD_CHOICES = [
+        (METHOD_CASH, "Cash"),
+        (METHOD_CARD, "Card"),
+        (METHOD_ONLINE, "Online"),
+        (METHOD_COD, "Cash on Delivery"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="pharmacy_orders",
+        db_index=True,
+    )
+    order_number = models.CharField(max_length=40)
+    customer = models.ForeignKey(
+        PharmacyCustomer,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="orders",
+    )
+    customer_name = models.CharField(max_length=255)
+    customer_phone = models.CharField(max_length=50, blank=True, default="")
+    delivery_address = models.TextField(blank=True, default="")
+    order_type = models.CharField(max_length=20, choices=ORDER_TYPE_CHOICES, default=TYPE_WALK_IN)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SRC_POS)
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
+    requires_rx = models.BooleanField(default=False)
+    stock_deducted = models.BooleanField(default=False)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    discount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    delivery_fee = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    payment_status = models.CharField(max_length=16, choices=PAYMENT_STATUS_CHOICES, default=PAYMENT_UNPAID)
+    payment_method = models.CharField(max_length=16, choices=PAYMENT_METHOD_CHOICES, default=METHOD_CASH)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "status", "created_at"], name="op_pord_comp_st_dt_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "order_number"],
+                name="unique_pharmacy_order_num_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.order_number} — {self.customer_name} ({self.status})"
+
+
+class PharmacyOrderItem(models.Model):
+    order = models.ForeignKey(
+        PharmacyOrder,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    medicine = models.ForeignKey(
+        PharmacyMedicine,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="order_items",
+    )
+    batch = models.ForeignKey(
+        PharmacyBatch,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="order_items",
+    )
+    batch_allocations = models.JSONField(default=list, blank=True)
+    medicine_name = models.CharField(max_length=255)
+    quantity = models.PositiveIntegerField(default=1)
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    line_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    requires_prescription = models.BooleanField(default=False)
+
+    def __str__(self):
+        return f"{self.quantity}x {self.medicine_name} ({self.order.order_number})"
+
+
+class PharmacyPrescriptionUpload(models.Model):
+    STATUS_PENDING = "pending"
+    STATUS_APPROVED = "approved"
+    STATUS_REJECTED = "rejected"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending Review"),
+        (STATUS_APPROVED, "Approved"),
+        (STATUS_REJECTED, "Rejected"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="pharmacy_rx_uploads",
+        db_index=True,
+    )
+    order = models.ForeignKey(
+        PharmacyOrder,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="rx_uploads",
+    )
+    customer = models.ForeignKey(
+        PharmacyCustomer,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="rx_uploads",
+    )
+    customer_name = models.CharField(max_length=255)
+    customer_phone = models.CharField(max_length=50, blank=True, default="")
+    image_url = models.TextField(blank=True, default="")
+    doctor_name = models.CharField(max_length=160, blank=True, default="")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reviewed_pharmacy_rx",
+    )
+    review_notes = models.TextField(blank=True, default="")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "status", "created_at"], name="op_prx_comp_st_dt_idx"),
+        ]
+
+    def __str__(self):
+        return f"Rx #{self.id} — {self.customer_name} ({self.status})"
+
+
+class PharmacyRefillReminder(models.Model):
+    STATUS_UPCOMING = "upcoming"
+    STATUS_REMINDED = "reminded"
+    STATUS_COMPLETED = "completed"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_CHOICES = [
+        (STATUS_UPCOMING, "Upcoming"),
+        (STATUS_REMINDED, "Reminded"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_CANCELLED, "Cancelled"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="pharmacy_refills",
+        db_index=True,
+    )
+    customer = models.ForeignKey(
+        PharmacyCustomer,
+        on_delete=models.CASCADE,
+        related_name="refill_reminders",
+    )
+    medicine = models.ForeignKey(
+        PharmacyMedicine,
+        on_delete=models.CASCADE,
+        related_name="refill_reminders",
+    )
+    dosage_days = models.PositiveIntegerField(default=30)
+    next_refill_date = models.DateField(db_index=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_UPCOMING, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("next_refill_date", "id")
+        indexes = [
+            models.Index(fields=["company", "status", "next_refill_date"], name="op_pref_comp_st_dt_idx"),
+        ]
+
+    def __str__(self):
+        return f"Refill: {self.customer.full_name} — {self.medicine.brand_name} ({self.next_refill_date})"

@@ -9697,3 +9697,679 @@ class HospitalUnifiedJourneyTests(TestCase):
         self.assertIn("10:30 AM", ok_res["confirmation_message"])
         self.assertIn("Zainab Fatima", ok_res["confirmation_message"])
         self.assertEqual(HospitalAppointment.objects.filter(company=self.hospital).count(), 1)
+
+
+class PharmacyModule1Tests(TestCase):
+    """PostgreSQL 16 tests for Pharmacy Module 1: Medicine Inventory, Batches, Filters & Isolation."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.pharma_a = Company.objects.create(
+            name="CarePlus Alpha Pharmacy",
+            business_type="pharmacy",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="pharma_m1_owner_a",
+            email="pharma_m1_a@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.pharma_a,
+        )
+        self.pharma_b = Company.objects.create(
+            name="CarePlus Beta Pharmacy",
+            business_type="pharmacy",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_b = User.objects.create_user(
+            username="pharma_m1_owner_b",
+            email="pharma_m1_b@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.pharma_b,
+        )
+        self.client.force_authenticate(user=self.owner_a)
+
+    def test_medicine_crud_batches_filters_summary_and_isolation(self):
+        from datetime import timedelta
+        today = timezone.localdate()
+
+        # 1. Create OTC medicine + Rx medicine
+        m1_res = self.client.post(
+            "/api/operations/pharmacy/medicines/",
+            {
+                "brand_name": "Panadol 500mg",
+                "generic_name": "Paracetamol",
+                "sku": "PAN-500",
+                "category": "tablet",
+                "manufacturer": "GSK",
+                "dosage_strength": "500mg",
+                "requires_prescription": False,
+                "reorder_level": 20,
+                "unit_price": 35,
+            },
+            format="json",
+        )
+        self.assertEqual(m1_res.status_code, 201)
+        m1 = m1_res.json()
+        self.assertEqual(m1["sku"], "PAN-500")
+
+        m2_res = self.client.post(
+            "/api/operations/pharmacy/medicines/",
+            {
+                "brand_name": "Augmentin 625mg",
+                "generic_name": "Amoxicillin + Clavulanic Acid",
+                "sku": "AUG-625",
+                "category": "tablet",
+                "requires_prescription": True,
+                "reorder_level": 15,
+                "unit_price": 345,
+            },
+            format="json",
+        )
+        self.assertEqual(m2_res.status_code, 201)
+        m2 = m2_res.json()
+
+        # 2. Add batches: Panadol gets 2 batches (50 normal + 10 expiring in 15 days -> total 60)
+        b1 = self.client.post(
+            f"/api/operations/pharmacy/medicines/{m1['id']}/batches/",
+            {
+                "batch_number": "PAN-B1",
+                "expiry_date": (today + timedelta(days=180)).isoformat(),
+                "quantity_available": 50,
+                "cost_price": 25,
+                "retail_price": 35,
+                "supplier_name": "M&P",
+            },
+            format="json",
+        )
+        self.assertEqual(b1.status_code, 201)
+
+        b2 = self.client.post(
+            f"/api/operations/pharmacy/medicines/{m1['id']}/batches/",
+            {
+                "batch_number": "PAN-B2-SOON",
+                "expiry_date": (today + timedelta(days=15)).isoformat(),
+                "quantity_available": 10,
+                "cost_price": 25,
+                "retail_price": 35,
+            },
+            format="json",
+        )
+        self.assertEqual(b2.status_code, 201)
+
+        # Augmentin gets 5 units (<= reorder_level 15 -> low stock) + 2 expired units
+        b3 = self.client.post(
+            f"/api/operations/pharmacy/medicines/{m2['id']}/batches/",
+            {
+                "batch_number": "AUG-B1",
+                "expiry_date": (today + timedelta(days=200)).isoformat(),
+                "quantity_available": 5,
+                "cost_price": 280,
+                "retail_price": 345,
+            },
+            format="json",
+        )
+        self.assertEqual(b3.status_code, 201)
+
+        b4 = self.client.post(
+            f"/api/operations/pharmacy/medicines/{m2['id']}/batches/",
+            {
+                "batch_number": "AUG-EXP",
+                "expiry_date": (today - timedelta(days=5)).isoformat(),
+                "quantity_available": 2,
+                "cost_price": 280,
+                "retail_price": 345,
+            },
+            format="json",
+        )
+        self.assertEqual(b4.status_code, 201)
+
+        # 3. Detail endpoint aggregates total_stock & batches
+        det = self.client.get(f"/api/operations/pharmacy/medicines/{m1['id']}/").json()
+        self.assertEqual(det["total_stock"], 60)
+        self.assertFalse(det["is_low_stock"])
+        self.assertTrue(det["expiring_soon"])
+        self.assertEqual(len(det["batches"]), 2)
+
+        # 4. Filters: requires_rx, low_stock, expiring_soon, search
+        rx_list = self.client.get("/api/operations/pharmacy/medicines/?requires_rx=1").json()
+        self.assertEqual(rx_list["count"], 1)
+        self.assertEqual(rx_list["results"][0]["sku"], "AUG-625")
+
+        low_list = self.client.get("/api/operations/pharmacy/medicines/?low_stock=1").json()
+        self.assertEqual(low_list["count"], 1)
+        self.assertEqual(low_list["results"][0]["sku"], "AUG-625")
+
+        exp_list = self.client.get("/api/operations/pharmacy/medicines/?expiring_soon=1").json()
+        self.assertEqual(exp_list["count"], 2)  # PAN expiring soon + AUG has expired batch
+
+        # 5. Inventory Summary KPIs
+        kpi = self.client.get("/api/operations/pharmacy/inventory-summary/").json()
+        self.assertEqual(kpi["total_medicines"], 2)
+        self.assertEqual(kpi["low_stock_count"], 1)
+        self.assertEqual(kpi["expiring_in_30_days"], 1)
+        self.assertEqual(kpi["expired_batches"], 1)
+        # Value = 60*35 (2100) + 7*345 (2415) = 4515.0
+        self.assertEqual(kpi["total_inventory_value"], 4515.0)
+
+        # 6. Adjust batch stock & soft-delete medicine
+        adj = self.client.patch(
+            f"/api/operations/pharmacy/batches/{b1.json()['id']}/",
+            {"quantity_available": 45},
+            format="json",
+        )
+        self.assertEqual(adj.status_code, 200)
+        self.assertEqual(adj.json()["quantity_available"], 45)
+
+        # 7. Strict multi-tenant isolation: Pharmacy B cannot see or edit Pharmacy A's medicines or batches
+        client_b = APIClient()
+        client_b.force_authenticate(user=self.owner_b)
+        self.assertEqual(client_b.get("/api/operations/pharmacy/medicines/").json()["count"], 0)
+        self.assertEqual(client_b.get(f"/api/operations/pharmacy/medicines/{m1['id']}/").status_code, 404)
+        self.assertEqual(
+            client_b.patch(f"/api/operations/pharmacy/batches/{b1.json()['id']}/", {"quantity_available": 0}, format="json").status_code,
+            404,
+        )
+
+
+class PharmacyModule2To4Tests(TestCase):
+    """
+    Pharmacy Modules 2–4:
+    - Atomic FIFO batch stock deduction (earliest non-expired first, skips expired, restores on cancel)
+    - Rx compliance hold (awaiting_rx -> pharmacist approve -> deducts stock & rx_approved)
+    - Auto-created PharmacyCustomer with normalized phone lookup + Customer 360 & Refill Reminders
+    - Strict multi-tenant isolation
+    """
+
+    def setUp(self):
+        from operations.models import PharmacyBatch, PharmacyMedicine
+
+        self.today = timezone.localdate()
+        self.pharma_a = Company.objects.create(
+            name="CarePlus Test Pharmacy",
+            business_type="pharmacy",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.pharma_b = Company.objects.create(
+            name="Other Pharma Tenant",
+            business_type="pharmacy",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="pharma2_a",
+            email="pharma2_a@test.pk",
+            password="Password123!",
+            company=self.pharma_a,
+            role=User.ROLE_OWNER,
+        )
+        self.owner_b = User.objects.create_user(
+            username="pharma2_b",
+            email="pharma2_b@test.pk",
+            password="Password123!",
+            company=self.pharma_b,
+            role=User.ROLE_OWNER,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+        # OTC medicine with 3 batches: 1 expired (qty 50), 1 earlier valid (qty 4), 1 later valid (qty 10)
+        self.otc_med = PharmacyMedicine.objects.create(
+            company=self.pharma_a,
+            brand_name="Panadol 500mg",
+            generic_name="Paracetamol",
+            sku="T-PAN-500",
+            category="tablet",
+            requires_prescription=False,
+            unit_price=Decimal("40.00"),
+        )
+        self.batch_expired = PharmacyBatch.objects.create(
+            company=self.pharma_a,
+            medicine=self.otc_med,
+            batch_number="PAN-EXPIRED",
+            expiry_date=self.today - timedelta(days=10),
+            quantity_available=50,
+            retail_price=Decimal("40.00"),
+        )
+        self.batch_early = PharmacyBatch.objects.create(
+            company=self.pharma_a,
+            medicine=self.otc_med,
+            batch_number="PAN-EARLY",
+            expiry_date=self.today + timedelta(days=30),
+            quantity_available=4,
+            retail_price=Decimal("40.00"),
+        )
+        self.batch_late = PharmacyBatch.objects.create(
+            company=self.pharma_a,
+            medicine=self.otc_med,
+            batch_number="PAN-LATE",
+            expiry_date=self.today + timedelta(days=180),
+            quantity_available=10,
+            retail_price=Decimal("40.00"),
+        )
+
+        # Rx-required medicine with 1 valid batch (qty 10)
+        self.rx_med = PharmacyMedicine.objects.create(
+            company=self.pharma_a,
+            brand_name="Augmentin 625mg",
+            generic_name="Amoxicillin + Clavulanic Acid",
+            sku="T-AUG-625",
+            category="tablet",
+            requires_prescription=True,
+            unit_price=Decimal("350.00"),
+        )
+        self.rx_batch = PharmacyBatch.objects.create(
+            company=self.pharma_a,
+            medicine=self.rx_med,
+            batch_number="AUG-B1",
+            expiry_date=self.today + timedelta(days=200),
+            quantity_available=10,
+            retail_price=Decimal("350.00"),
+        )
+
+    def test_fifo_deduction_skips_expired_and_restores_on_cancel(self):
+        # Request 6 units -> should skip expired (50), take all 4 from PAN-EARLY, and 2 from PAN-LATE
+        res = self.client_a.post(
+            "/api/operations/pharmacy/orders/",
+            {
+                "customer_name": "Ali Raza",
+                "customer_phone": "03001234567",
+                "order_type": "walk_in",
+                "source": "pos",
+                "payment_status": "paid",
+                "payment_method": "cash",
+                "items": [{"medicine_id": self.otc_med.id, "quantity": 6}],
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 201)
+        data = res.json()
+        self.assertEqual(data["status"], "completed")
+        self.assertTrue(data["stock_deducted"])
+        self.assertEqual(data["total_amount"], 240.0)
+
+        self.batch_expired.refresh_from_db()
+        self.batch_early.refresh_from_db()
+        self.batch_late.refresh_from_db()
+        self.assertEqual(self.batch_expired.quantity_available, 50)  # Untouched
+        self.assertEqual(self.batch_early.quantity_available, 0)     # Depleted first
+        self.assertEqual(self.batch_late.quantity_available, 8)      # Remaining 2 taken here
+
+        # Requesting more than remaining non-expired stock (8) fails with 400
+        fail_res = self.client_a.post(
+            "/api/operations/pharmacy/orders/",
+            {
+                "customer_name": "Too Much",
+                "order_type": "walk_in",
+                "source": "pos",
+                "items": [{"medicine_id": self.otc_med.id, "quantity": 20}],
+            },
+            format="json",
+        )
+        self.assertEqual(fail_res.status_code, 400)
+        self.batch_late.refresh_from_db()
+        self.assertEqual(self.batch_late.quantity_available, 8)
+
+        # Cancelling the order restores exact FIFO allocations (4 back to early, 2 back to late)
+        cancel_res = self.client_a.patch(
+            f"/api/operations/pharmacy/orders/{data['id']}/",
+            {"status": "cancelled"},
+            format="json",
+        )
+        self.assertEqual(cancel_res.status_code, 200)
+        self.assertFalse(cancel_res.json()["stock_deducted"])
+        self.batch_early.refresh_from_db()
+        self.batch_late.refresh_from_db()
+        self.assertEqual(self.batch_early.quantity_available, 4)
+        self.assertEqual(self.batch_late.quantity_available, 10)
+
+    def test_rx_compliance_hold_and_approval_deducts_stock(self):
+        # WhatsApp delivery order with Rx medicine -> awaiting_rx, stock NOT deducted yet
+        res = self.client_a.post(
+            "/api/operations/pharmacy/orders/",
+            {
+                "customer_name": "Hina Tariq",
+                "customer_phone": "+923001234567",
+                "delivery_address": "Gulberg III, Lahore",
+                "order_type": "delivery",
+                "source": "whatsapp",
+                "payment_status": "unpaid",
+                "payment_method": "cod",
+                "rx_doctor_name": "Dr. Naveed",
+                "items": [{"medicine_id": self.rx_med.id, "quantity": 3}],
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 201)
+        ord_data = res.json()
+        self.assertEqual(ord_data["status"], "awaiting_rx")
+        self.assertTrue(ord_data["requires_rx"])
+        self.assertFalse(ord_data["stock_deducted"])
+        self.rx_batch.refresh_from_db()
+        self.assertEqual(self.rx_batch.quantity_available, 10)  # Not deducted yet
+
+        # Check pending Rx queue
+        queue = self.client_a.get("/api/operations/pharmacy/prescriptions/?status=pending").json()
+        self.assertEqual(queue["count"], 1)
+        rx_id = queue["results"][0]["id"]
+        self.assertEqual(queue["results"][0]["order_id"], ord_data["id"])
+
+        # Pharmacist approves Rx -> FIFO stock deducted & order moves to rx_approved
+        rev = self.client_a.post(
+            f"/api/operations/pharmacy/prescriptions/{rx_id}/review/",
+            {"action": "approve", "review_notes": "Valid prescription verified"},
+            format="json",
+        )
+        self.assertEqual(rev.status_code, 200)
+        self.assertEqual(rev.json()["status"], "approved")
+        self.assertEqual(rev.json()["order_status"], "rx_approved")
+
+        self.rx_batch.refresh_from_db()
+        self.assertEqual(self.rx_batch.quantity_available, 7)
+
+    def test_auto_customer_360_refills_and_tenant_isolation(self):
+        # Order 1 with 0300... and Order 2 with +92300... must link to the SAME PharmacyCustomer
+        o1 = self.client_a.post(
+            "/api/operations/pharmacy/orders/",
+            {
+                "customer_name": "Zainab Malik",
+                "customer_phone": "03009876543",
+                "order_type": "walk_in",
+                "source": "pos",
+                "payment_status": "paid",
+                "items": [{"medicine_id": self.otc_med.id, "quantity": 1}],
+            },
+            format="json",
+        )
+        self.assertEqual(o1.status_code, 201)
+        o2 = self.client_a.post(
+            "/api/operations/pharmacy/orders/",
+            {
+                "customer_name": "Zainab Malik",
+                "customer_phone": "+923009876543",
+                "order_type": "delivery",
+                "source": "whatsapp",
+                "items": [{"medicine_id": self.rx_med.id, "quantity": 1}],
+            },
+            format="json",
+        )
+        self.assertEqual(o2.status_code, 201)
+        self.assertEqual(o1.json()["customer_id"], o2.json()["customer_id"])
+        cust_id = o1.json()["customer_id"]
+
+        # Create a Refill Reminder
+        ref_res = self.client_a.post(
+            "/api/operations/pharmacy/refills/",
+            {
+                "customer_id": cust_id,
+                "medicine_id": self.rx_med.id,
+                "dosage_days": 30,
+            },
+            format="json",
+        )
+        self.assertEqual(ref_res.status_code, 201)
+
+        # Customer 360 reflects 2 orders, 1 Rx upload, 1 refill reminder
+        c360 = self.client_a.get(f"/api/operations/pharmacy/customers/{cust_id}/").json()
+        self.assertEqual(len(c360["orders"]), 2)
+        self.assertEqual(len(c360["rx_uploads"]), 1)
+        self.assertEqual(len(c360["refill_reminders"]), 1)
+
+        # Strict multi-tenant isolation: Pharmacy B sees 0 records and gets 404 on direct IDs
+        self.assertEqual(self.client_b.get("/api/operations/pharmacy/orders/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/pharmacy/prescriptions/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/pharmacy/customers/").json()["count"], 0)
+        self.assertEqual(self.client_b.get(f"/api/operations/pharmacy/customers/{cust_id}/").status_code, 404)
+        self.assertEqual(self.client_b.get(f"/api/operations/pharmacy/orders/{o1.json()['id']}/").status_code, 404)
+
+
+class PharmacyModule5AndAITests(TestCase):
+    """
+    Pharmacy Module 5 (Dashboard & Reports) + Pharmacy WhatsApp & Website Voice AI Agent:
+    - GET /api/operations/pharmacy/dashboard-summary/ KPIs, trends & multi-tenant isolation
+    - check_medicine_availability (including same-salt alternative suggestion when out of stock)
+    - create_pharmacy_order (placeholder name guard, Rx awaiting_rx hold, OTC FIFO deduction)
+    - check_pharmacy_order_status
+    - WhatsApp Rx image auto-capture linking to awaiting_rx order
+    """
+
+    def setUp(self):
+        from operations.models import PharmacyBatch, PharmacyMedicine
+
+        self.today = timezone.localdate()
+        self.pharma_a = Company.objects.create(
+            name="CarePlus AI Pharmacy",
+            business_type="pharmacy",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+            whatsapp_instance_name="company_pharma_ai_a",
+        )
+        self.pharma_b = Company.objects.create(
+            name="Isolated Pharma B",
+            business_type="pharmacy",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="pharma5_a",
+            email="pharma5_a@test.pk",
+            password="Password123!",
+            company=self.pharma_a,
+            role=User.ROLE_OWNER,
+        )
+        self.owner_b = User.objects.create_user(
+            username="pharma5_b",
+            email="pharma5_b@test.pk",
+            password="Password123!",
+            company=self.pharma_b,
+            role=User.ROLE_OWNER,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+        # Out-of-stock brand (Panadol) + In-stock same-salt alternative (Calpol)
+        self.med_oos = PharmacyMedicine.objects.create(
+            company=self.pharma_a,
+            brand_name="Panadol Extra",
+            generic_name="Paracetamol",
+            sku="AI-PAN-OOS",
+            category="tablet",
+            dosage_strength="500mg",
+            requires_prescription=False,
+            reorder_level=10,
+            unit_price=Decimal("45.00"),
+        )
+        self.med_alt = PharmacyMedicine.objects.create(
+            company=self.pharma_a,
+            brand_name="Calpol 500mg",
+            generic_name="Paracetamol",
+            sku="AI-CAL-500",
+            category="tablet",
+            dosage_strength="500mg",
+            requires_prescription=False,
+            reorder_level=10,
+            unit_price=Decimal("40.00"),
+        )
+        self.alt_batch = PharmacyBatch.objects.create(
+            company=self.pharma_a,
+            medicine=self.med_alt,
+            batch_number="CAL-B1",
+            expiry_date=self.today + timedelta(days=20),  # Expiring soon (< 30d)
+            quantity_available=25,
+            retail_price=Decimal("40.00"),
+        )
+
+        # Rx-required medicine
+        self.med_rx = PharmacyMedicine.objects.create(
+            company=self.pharma_a,
+            brand_name="Augmentin 625mg",
+            generic_name="Amoxicillin + Clavulanic Acid",
+            sku="AI-AUG-625",
+            category="tablet",
+            dosage_strength="625mg",
+            requires_prescription=True,
+            reorder_level=10,
+            unit_price=Decimal("350.00"),
+        )
+        self.rx_batch = PharmacyBatch.objects.create(
+            company=self.pharma_a,
+            medicine=self.med_rx,
+            batch_number="AUG-B1",
+            expiry_date=self.today + timedelta(days=180),
+            quantity_available=12,
+            retail_price=Decimal("350.00"),
+        )
+
+    def test_ai_medicine_availability_same_salt_and_order_guardrails(self):
+        from operations.whatsapp_agent import (
+            check_medicine_availability,
+            check_pharmacy_order_status,
+            create_pharmacy_order,
+            get_category_agent_config,
+        )
+
+        # Verify pharmacy AI profile includes the 3 new tools
+        cfg = get_category_agent_config("pharmacy")
+        tool_names = [t["function"]["name"] for t in cfg["tools"]]
+        self.assertIn("check_medicine_availability", tool_names)
+        self.assertIn("create_pharmacy_order", tool_names)
+        self.assertIn("check_pharmacy_order_status", tool_names)
+
+        # 1. check_medicine_availability suggests same-salt alternative when out of stock
+        avail = check_medicine_availability(self.pharma_a, "Panadol Extra")
+        self.assertTrue(avail["success"])
+        self.assertTrue(avail["found"])
+        m0 = avail["matches"][0]
+        self.assertFalse(m0["in_stock"])
+        self.assertEqual(len(m0["same_salt_alternatives"]), 1)
+        self.assertEqual(m0["same_salt_alternatives"][0]["brand_name"], "Calpol 500mg")
+
+        # 2. create_pharmacy_order rejects placeholder/missing customer names
+        for bad_name in ("", "Guest", "Valued Customer", "WhatsApp User"):
+            bad_res = create_pharmacy_order(
+                company=self.pharma_a,
+                customer_name=bad_name,
+                customer_phone="+923001112233",
+                items=[{"medicine_name": "Calpol 500mg", "quantity": 2}],
+                order_type="delivery",
+                delivery_address="Gulberg II, Lahore",
+            )
+            self.assertFalse(bad_res["success"])
+            self.assertTrue(bad_res.get("needs_customer_name"))
+
+        # 3. OTC order via Web Voice AI deducts FIFO stock immediately
+        otc_res = create_pharmacy_order(
+            company=self.pharma_a,
+            customer_name="Hamza Tariq",
+            customer_phone="+923001112233",
+            items=[{"medicine_name": "Calpol 500mg", "quantity": 3}],
+            order_type="delivery",
+            delivery_address="House 10, DHA Phase 5, Lahore",
+            source="web_agent",
+        )
+        self.assertTrue(otc_res["success"])
+        self.assertEqual(otc_res["status"], "pending")
+        self.assertTrue(otc_res["stock_deducted"])
+        self.assertEqual(otc_res["total_amount"], 120.0)
+        self.alt_batch.refresh_from_db()
+        self.assertEqual(self.alt_batch.quantity_available, 22)
+
+        # 4. Rx order via WhatsApp enters awaiting_rx without deducting stock
+        rx_res = create_pharmacy_order(
+            company=self.pharma_a,
+            customer_name="Sadia Khan",
+            customer_phone="+923214445566",
+            items=[{"medicine_name": "Augmentin 625mg", "quantity": 1}],
+            order_type="delivery",
+            delivery_address="Model Town, Lahore",
+            source="whatsapp",
+        )
+        self.assertTrue(rx_res["success"])
+        self.assertEqual(rx_res["status"], "awaiting_rx")
+        self.assertTrue(rx_res["requires_rx"])
+        self.assertFalse(rx_res["stock_deducted"])
+        self.rx_batch.refresh_from_db()
+        self.assertEqual(self.rx_batch.quantity_available, 12)
+
+        # 5. check_pharmacy_order_status returns live status & stays tenant-isolated
+        st = check_pharmacy_order_status(self.pharma_a, order_number=rx_res["order_number"])
+        self.assertTrue(st["success"])
+        self.assertTrue(st["found"])
+        self.assertEqual(st["status"], "awaiting_rx")
+        st_other = check_pharmacy_order_status(self.pharma_b, order_number=rx_res["order_number"])
+        self.assertFalse(st_other["found"])
+
+        # 6. Dashboard summary KPIs & multi-tenant isolation
+        dash = self.client_a.get("/api/operations/pharmacy/dashboard-summary/?period=7d").json()
+        self.assertEqual(dash["kpis"]["total_orders"], 2)
+        self.assertEqual(dash["kpis"]["total_revenue"], 470.0)
+        self.assertEqual(dash["kpis"]["awaiting_rx_count"], 1)
+        self.assertEqual(dash["kpis"]["low_stock_count"], 1)       # Panadol Extra has 0 stock <= 10
+        self.assertEqual(dash["kpis"]["expiring_soon_count"], 1)   # Calpol batch expires in 20d
+        self.assertEqual(dash["orders_by_source"]["web_agent"], 1)
+        self.assertEqual(dash["orders_by_source"]["whatsapp"], 1)
+        self.assertEqual(len(dash["daily_sales"]), 7)
+        self.assertGreaterEqual(len(dash["top_selling_medicines"]), 1)
+
+        dash_b = self.client_b.get("/api/operations/pharmacy/dashboard-summary/?period=7d").json()
+        self.assertEqual(dash_b["kpis"]["total_orders"], 0)
+        self.assertEqual(dash_b["kpis"]["total_revenue"], 0.0)
+
+    def test_whatsapp_rx_image_auto_capture(self):
+        from unittest.mock import patch
+        from operations.evolution_views import _process_evolution_message_worker
+        from operations.models import PharmacyPrescriptionUpload
+        from operations.whatsapp_agent import create_pharmacy_order
+
+        rx_res = create_pharmacy_order(
+            company=self.pharma_a,
+            customer_name="Nadia Ahmed",
+            customer_phone="+923339998877",
+            items=[{"medicine_name": "Augmentin 625mg", "quantity": 1}],
+            order_type="delivery",
+            delivery_address="Johar Town, Lahore",
+            source="whatsapp",
+        )
+        self.assertEqual(rx_res["status"], "awaiting_rx")
+
+        with patch("operations.evolution_views.evolution_client.send_text_message", return_value={"success": True}) as mock_send:
+            worker_res = _process_evolution_message_worker(
+                company_id=self.pharma_a.id,
+                instance=self.pharma_a.whatsapp_instance_name,
+                customer_phone="923339998877",
+                customer_name="Nadia Ahmed",
+                msg_type="image",
+                message_text="",
+                is_audio_payload=False,
+                inline_audio_bytes=None,
+                raw_event_data={},
+                is_image_payload=True,
+                image_url="https://example.com/rx-photo.jpg",
+            )
+            self.assertTrue(worker_res["success"])
+            mock_send.assert_called_once()
+            self.assertIn(rx_res["order_number"], mock_send.call_args[0][2])
+
+        rx_obj = PharmacyPrescriptionUpload.objects.filter(
+            company=self.pharma_a, order_id=rx_res["order_id"], image_url="https://example.com/rx-photo.jpg"
+        ).first()
+        self.assertIsNotNone(rx_obj)
+        self.assertEqual(rx_obj.status, PharmacyPrescriptionUpload.STATUS_PENDING)

@@ -95,6 +95,8 @@ def _process_evolution_message_worker(
     is_audio_payload: bool,
     inline_audio_bytes: Optional[bytes],
     raw_event_data: Dict[str, Any],
+    is_image_payload: bool = False,
+    image_url: str = "",
 ) -> Dict[str, Any]:
     """
     Runs the full WhatsApp AI pipeline (media download -> STT -> LLM -> TTS -> Evolution send)
@@ -106,6 +108,54 @@ def _process_evolution_message_worker(
         if not company:
             logger.warning(f"[Evolution Worker] Company id={company_id} not found; aborting.")
             return {"success": False, "error": "company_not_found"}
+
+        # Pharmacy Prescription Image Auto-Capture
+        if is_image_payload and "pharm" in str(company.business_type or "").lower():
+            from operations.models import PharmacyOrder, PharmacyPrescriptionUpload
+            from operations.pharmacy_views import _normalize_phone_digits, find_or_create_pharmacy_customer
+
+            norm = _normalize_phone_digits(customer_phone)
+            linked_order = None
+            if norm:
+                for cand in PharmacyOrder.objects.filter(
+                    company=company, status=PharmacyOrder.STATUS_AWAITING_RX
+                ).order_by("-created_at")[:30]:
+                    if _normalize_phone_digits(cand.customer_phone) == norm:
+                        linked_order = cand
+                        break
+
+            customer = (
+                linked_order.customer
+                if (linked_order and linked_order.customer_id)
+                else find_or_create_pharmacy_customer(
+                    company=company, full_name=customer_name, phone=customer_phone
+                )
+            )
+            rx_obj = PharmacyPrescriptionUpload.objects.create(
+                company=company,
+                order=linked_order,
+                customer=customer,
+                customer_name=(linked_order.customer_name if linked_order else customer_name)[:255],
+                customer_phone=customer_phone[:50],
+                image_url=str(image_url or "").strip(),
+                status=PharmacyPrescriptionUpload.STATUS_PENDING,
+            )
+            if linked_order:
+                reply_text = (
+                    f"Thank you! We have received your prescription photo and linked it to Order "
+                    f"{linked_order.order_number}. Our licensed pharmacist will verify it shortly and confirm dispatch."
+                )
+            else:
+                reply_text = (
+                    "Thank you! We have received your prescription photo for pharmacist review. "
+                    "Please let us know which medicines you need and your delivery address (or pickup preference)."
+                )
+            send_res = evolution_client.send_text_message(instance, customer_phone, reply_text)
+            logger.info(
+                f"[Evolution Worker] Pharmacy Rx auto-captured (rx_id={rx_obj.id}, "
+                f"order={linked_order.order_number if linked_order else 'none'}) -> send={send_res.get('success')}"
+            )
+            return {"success": True, "rx_id": rx_obj.id, "reply_text": reply_text}
 
         audio_bytes = inline_audio_bytes
         media_id = None
@@ -513,12 +563,29 @@ class EvolutionWebhookView(APIView):
             msg_type = "text"
             message_text = ""
             inline_audio_bytes = None
+            is_image_payload = False
+            image_url = ""
 
             # Check for audio / voice note (including PTT voice notes)
             is_audio_payload = (
                 "audioMessage" in message_obj
                 or str(data.get("messageType", "")).lower() == "audiomessage"
             )
+            if not is_audio_payload and (
+                "imageMessage" in message_obj
+                or str(data.get("messageType", "")).lower() == "imagemessage"
+            ):
+                is_image_payload = True
+                img_obj = message_obj.get("imageMessage", {}) if isinstance(message_obj.get("imageMessage"), dict) else {}
+                image_url = str(
+                    img_obj.get("url")
+                    or data.get("mediaUrl")
+                    or raw_message_obj.get("mediaUrl")
+                    or ""
+                ).strip()
+                if "pharm" in str(company.business_type or "").lower():
+                    msg_type = "image"
+
             if is_audio_payload:
                 import base64
                 msg_type = "audio"
@@ -567,7 +634,7 @@ class EvolutionWebhookView(APIView):
                     conversation or extended or img_caption or vid_caption or btn_reply or list_reply or ""
                 ).strip()
 
-                if not message_text:
+                if not message_text and not (is_image_payload and "pharm" in str(company.business_type or "").lower()):
                     logger.info(
                         f"[Evolution Webhook] Skipping non-text/empty message for '{company.name}' from {customer_phone} "
                         f"(message keys: {list(message_obj.keys())})"
@@ -590,6 +657,8 @@ class EvolutionWebhookView(APIView):
                 is_audio_payload=is_audio_payload,
                 inline_audio_bytes=inline_audio_bytes,
                 raw_event_data=data,
+                is_image_payload=is_image_payload,
+                image_url=image_url,
             )
             return Response({"status": "queued", "message_id": message_id}, status=200)
 
