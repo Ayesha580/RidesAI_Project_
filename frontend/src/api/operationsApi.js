@@ -56,6 +56,36 @@ export const pharmacyApi = {
   createPrescription: (data) => api.post("/pharmacy/prescriptions/", data),
   updatePrescriptionStatus: (prescriptionId, data) =>
     api.patch(`/pharmacy/prescriptions/${prescriptionId}/status/`, data),
+  // Pharmacy Module 1: Medicine Inventory & Batches (/api/operations/pharmacy/)
+  listMedicines: (params = {}) => api.get("/operations/pharmacy/medicines/", { params }),
+  getMedicine: (id) => api.get(`/operations/pharmacy/medicines/${id}/`),
+  createMedicine: (data) => api.post("/operations/pharmacy/medicines/", data),
+  updateMedicine: (id, data) => api.patch(`/operations/pharmacy/medicines/${id}/`, data),
+  deleteMedicine: (id) => api.delete(`/operations/pharmacy/medicines/${id}/`),
+  listMedicineBatches: (medicineId) => api.get(`/operations/pharmacy/medicines/${medicineId}/batches/`),
+  addMedicineBatch: (medicineId, data) => api.post(`/operations/pharmacy/medicines/${medicineId}/batches/`, data),
+  adjustBatch: (batchId, data) => api.patch(`/operations/pharmacy/batches/${batchId}/`, data),
+  removeBatch: (batchId) => api.delete(`/operations/pharmacy/batches/${batchId}/`),
+  getInventorySummary: () => api.get("/operations/pharmacy/inventory-summary/"),
+  // Pharmacy Modules 2–4: Orders/POS, Rx Queue, Customers & Refills
+  getDashboardSummary: (period = "7d") =>
+    api.get("/operations/pharmacy/dashboard-summary/", { params: { period } }),
+  listOrders: (params = {}) => api.get("/operations/pharmacy/orders/", { params }),
+  getOrder: (id) => api.get(`/operations/pharmacy/orders/${id}/`),
+  createOrder: (data) => api.post("/operations/pharmacy/orders/", data),
+  updateOrder: (id, data) => api.patch(`/operations/pharmacy/orders/${id}/`, data),
+  listRxQueue: (params = {}) => api.get("/operations/pharmacy/prescriptions/", { params }),
+  uploadRx: (data) => api.post("/operations/pharmacy/prescriptions/", data),
+  reviewRx: (id, data) => api.post(`/operations/pharmacy/prescriptions/${id}/review/`, data),
+  listCustomers: (params = {}) => api.get("/operations/pharmacy/customers/", { params }),
+  getCustomer: (id) => api.get(`/operations/pharmacy/customers/${id}/`),
+  createCustomer: (data) => api.post("/operations/pharmacy/customers/", data),
+  updateCustomer: (id, data) => api.patch(`/operations/pharmacy/customers/${id}/`, data),
+  deleteCustomer: (id) => api.delete(`/operations/pharmacy/customers/${id}/`),
+  listRefills: (params = {}) => api.get("/operations/pharmacy/refills/", { params }),
+  createRefill: (data) => api.post("/operations/pharmacy/refills/", data),
+  updateRefill: (id, data) => api.patch(`/operations/pharmacy/refills/${id}/`, data),
+  deleteRefill: (id) => api.delete(`/operations/pharmacy/refills/${id}/`),
 };
 
 export const clinicApi = {

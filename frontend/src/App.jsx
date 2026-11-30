@@ -50,6 +50,11 @@ import KitchenDashboard from "./operations/KitchenDashboard";
 import RiderDashboard from "./operations/RiderDashboard";
 import PharmacyPrescriptions from "./operations/PharmacyPrescriptions";
 import PharmacyBatches from "./operations/PharmacyBatches";
+import PharmacyInventory from "./operations/PharmacyInventory";
+import PharmacyOrdersPOS from "./operations/PharmacyOrdersPOS";
+import PharmacyRxQueue from "./operations/PharmacyRxQueue";
+import PharmacyCustomers from "./operations/PharmacyCustomers";
+import PharmacyDashboard from "./operations/PharmacyDashboard";
 import ClinicAppointments from "./operations/ClinicAppointments";
 import ClinicDoctors from "./operations/ClinicDoctors";
 import ClinicPatients from "./operations/ClinicPatients";
@@ -95,16 +100,28 @@ function isHospitalUser(user) {
   return t.includes("hospital") || l.includes("hospital");
 }
 
+function isPharmacyUser(user) {
+  const t = String(user?.business_type || "").toLowerCase();
+  const l = String(user?.business_label || "").toLowerCase();
+  return ["pharmacy", "pharma", "chemist"].some((h) => t.includes(h) || l.includes(h));
+}
+
 function OwnerModulePage() {
   const { user } = useAuth();
   const { moduleKey } = useParams();
   if (moduleKey === "deliveries" && isRestaurantUser(user)) return <RestaurantDeliveriesDispatch />;
   if (moduleKey === "customers" && isRestaurantUser(user)) return <RestaurantCustomersCRM />;
+  if (moduleKey === "customers" && isPharmacyUser(user)) return <PharmacyCustomers />;
+  if (moduleKey === "orders" && isPharmacyUser(user)) return <PharmacyOrdersPOS />;
   if (moduleKey === "orders" || moduleKey === "deliveries") return <OrdersDashboard />;
   if (moduleKey === "inventory" && isRestaurantUser(user)) return <RestaurantInventoryRecipes />;
+  if ((moduleKey === "medicines" || moduleKey === "inventory") && isPharmacyUser(user)) {
+    return <PharmacyInventory />;
+  }
   if (moduleKey === "calls") return <CallsDashboard />;
   if (moduleKey === "prescriptions") {
-    return isHospitalUser(user) ? <HospitalPrescriptions /> : <PharmacyPrescriptions />;
+    if (isHospitalUser(user)) return <HospitalPrescriptions />;
+    return isPharmacyUser(user) ? <PharmacyRxQueue /> : <PharmacyPrescriptions />;
   }
   if (moduleKey === "expiry_tracking") return <PharmacyBatches />;
   if (moduleKey === "departments") return <HospitalDepartmentsWards />;
@@ -113,6 +130,7 @@ function OwnerModulePage() {
   }
   if (moduleKey === "reports") {
     if (isHospitalUser(user)) return <HospitalReports />;
+    if (isPharmacyUser(user)) return <PharmacyDashboard title="Pharmacy Reports & Analytics" />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics /> : <AnalyticsReports />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan />;
@@ -152,15 +170,21 @@ function ModuleGuard({ children }) {
 function StaffModulePage() {
   const { user } = useAuth();
   const { moduleKey } = useParams();
+  if (moduleKey === "orders" && isPharmacyUser(user)) return <PharmacyOrdersPOS staff />;
   if (moduleKey === "orders") return <OrdersDashboard staff />;
   if (moduleKey === "inventory" && isRestaurantUser(user)) return <RestaurantInventoryRecipes staff />;
+  if ((moduleKey === "medicines" || moduleKey === "inventory") && isPharmacyUser(user)) {
+    return <PharmacyInventory staff />;
+  }
   if (moduleKey === "deliveries") {
     return isRestaurantUser(user) ? <RestaurantDeliveriesDispatch staff /> : <DeliveriesDashboard />;
   }
   if (moduleKey === "customers" && isRestaurantUser(user)) return <RestaurantCustomersCRM staff />;
+  if (moduleKey === "customers" && isPharmacyUser(user)) return <PharmacyCustomers staff />;
   if (moduleKey === "my_deliveries") return <RiderDeliveries />;
   if (moduleKey === "prescriptions") {
-    return isHospitalUser(user) ? <HospitalPrescriptions staff /> : <PharmacyPrescriptions staff />;
+    if (isHospitalUser(user)) return <HospitalPrescriptions staff />;
+    return isPharmacyUser(user) ? <PharmacyRxQueue staff /> : <PharmacyPrescriptions staff />;
   }
   if (moduleKey === "expiry_tracking") return <PharmacyBatches staff />;
   if (moduleKey === "departments") return <HospitalDepartmentsWards staff />;
@@ -169,6 +193,7 @@ function StaffModulePage() {
   }
   if (moduleKey === "reports") {
     if (isHospitalUser(user)) return <HospitalReports staff />;
+    if (isPharmacyUser(user)) return <PharmacyDashboard staff title="Pharmacy Reports & Analytics" />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics staff /> : <AnalyticsReports staff />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan staff />;

@@ -156,4 +156,5 @@ urlpatterns = [
     path("restaurant/reports/export/", RestaurantReportsExportCSVAPIView.as_view(), name="restaurant-reports-export"),
     path("customers/lookup/", CustomerLookupAPIView.as_view(), name="customers-lookup"),
     path("hospital/", include("operations.hospital_urls")),
+    path("pharmacy/", include("operations.pharmacy_urls")),
 ]

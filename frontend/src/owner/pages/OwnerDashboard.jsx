@@ -8,6 +8,7 @@ import { billingApi, roleApi, staffApi } from "../../api/staffApi";
 import ConversationsAndOrdersDashboard from "../../operations/components/ConversationsAndOrdersDashboard";
 import RestaurantExecutiveDashboard from "./RestaurantExecutiveDashboard";
 import HospitalExecutiveDashboard from "../../operations/HospitalExecutiveDashboard";
+import PharmacyDashboard from "../../operations/PharmacyDashboard";
 
 const RESTAURANT_VERTICAL_HINTS = ["restaurant", "cafe", "café", "food", "bakery", "fast food", "hotel"];
 
@@ -23,6 +24,12 @@ function isHospitalVertical(user) {
   const rawType = String(user?.business_type || "").trim().toLowerCase();
   const rawLabel = String(user?.business_label || "").trim().toLowerCase();
   return rawType.includes("hospital") || rawLabel.includes("hospital");
+}
+
+function isPharmacyVertical(user) {
+  const rawType = String(user?.business_type || "").trim().toLowerCase();
+  const rawLabel = String(user?.business_label || "").trim().toLowerCase();
+  return ["pharmacy", "pharma", "chemist"].some((h) => rawType.includes(h) || rawLabel.includes(h));
 }
 
 const PALETTE = ["#ff77ff", "#8054d9", "#3a0a3a", "#f4a6d7", "#a78bfa", "#f5b942", "#38b99a"];
@@ -114,6 +121,9 @@ export default function OwnerDashboard() {
   }
   if (isHospitalVertical(user)) {
     return <HospitalExecutiveDashboard />;
+  }
+  if (isPharmacyVertical(user)) {
+    return <PharmacyDashboard />;
   }
   return <DefaultOwnerDashboard />;
 }

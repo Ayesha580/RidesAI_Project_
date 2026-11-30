@@ -56,7 +56,7 @@ const LABELS = {
   my_deliveries: "My Deliveries (Rider)",
 
   // pharmacy
-  medicines: "Medicine Catalog",
+  medicines: "Inventory & Batches",
   prescriptions: "Prescriptions",
   expiry_tracking: "Medicine Expiry",
   controlled_drugs: "Controlled Drugs Register",
