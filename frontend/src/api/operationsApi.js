@@ -150,6 +150,27 @@ export const retailApi = {
   createReturn: (data) => api.post("/retail/returns/", data),
   updateReturnStatus: (id, data) => api.patch(`/retail/returns/${id}/status/`, data),
   getInventoryAlerts: () => api.get("/retail/inventory-alerts/"),
+  // Retail Vertical Part 1 (/api/operations/retail/)
+  listProducts: (params = {}) => api.get("/operations/retail/products/", { params }),
+  getProduct: (id) => api.get(`/operations/retail/products/${id}/`),
+  createProduct: (data) => api.post("/operations/retail/products/", data),
+  updateProduct: (id, data) => api.patch(`/operations/retail/products/${id}/`, data),
+  deleteProduct: (id) => api.delete(`/operations/retail/products/${id}/`),
+  listOrders: (params = {}) => api.get("/operations/retail/orders/", { params }),
+  getOrder: (id) => api.get(`/operations/retail/orders/${id}/`),
+  createOrder: (data) => api.post("/operations/retail/orders/", data),
+  updateOrder: (id, data) => api.patch(`/operations/retail/orders/${id}/`, data),
+  deleteOrder: (id) => api.delete(`/operations/retail/orders/${id}/`),
+  returnOrder: (id, data) => api.post(`/operations/retail/orders/${id}/return/`, data),
+  listCustomers: (params = {}) => api.get("/operations/retail/customers/", { params }),
+  getCustomer360: (id) => api.get(`/operations/retail/customers/${id}/`),
+  createCustomer: (data) => api.post("/operations/retail/customers/", data),
+  updateCustomer: (id, data) => api.patch(`/operations/retail/customers/${id}/`, data),
+  deleteCustomer: (id) => api.delete(`/operations/retail/customers/${id}/`),
+  getDashboardLedger: (date) =>
+    api.get("/operations/retail/dashboard-ledger/", { params: date ? { date } : {} }),
+  getReports: (period = "30d") =>
+    api.get("/operations/retail/reports/", { params: { period } }),
 };
 
 export const hospitalApi = {

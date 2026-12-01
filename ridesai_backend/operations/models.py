@@ -2859,3 +2859,308 @@ class ClinicInvoiceItem(models.Model):
 
     def __str__(self):
         return f"{self.quantity}x {self.description} ({self.invoice.invoice_number})"
+
+
+# ============================================================================
+# Retail Vertical Models (Strictly Multi-Tenant Isolated via Company)
+# ============================================================================
+
+class RetailProduct(models.Model):
+    CAT_APPAREL = "apparel"
+    CAT_ELECTRONICS = "electronics"
+    CAT_FOOTWEAR = "footwear"
+    CAT_ACCESSORIES = "accessories"
+    CAT_HOME_LIVING = "home_living"
+    CAT_OTHER = "other"
+    CATEGORY_CHOICES = [
+        (CAT_APPAREL, "Apparel & Fashion"),
+        (CAT_ELECTRONICS, "Electronics & Gadgets"),
+        (CAT_FOOTWEAR, "Footwear"),
+        (CAT_ACCESSORIES, "Accessories"),
+        (CAT_HOME_LIVING, "Home & Living"),
+        (CAT_OTHER, "Other"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="retail_products",
+        db_index=True,
+    )
+    sku = models.CharField(max_length=60)
+    name = models.CharField(max_length=255)
+    brand = models.CharField(max_length=120, blank=True, default="")
+    category = models.CharField(max_length=30, choices=CATEGORY_CHOICES, default=CAT_OTHER, db_index=True)
+    description = models.TextField(blank=True, default="")
+    cost_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    selling_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    tax_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))
+    stock_qty = models.IntegerField(default=0)
+    low_stock_threshold = models.IntegerField(default=5)
+    barcode = models.CharField(max_length=80, blank=True, default="")
+    has_variants = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "id")
+        indexes = [
+            models.Index(fields=["company", "category", "is_active"], name="op_rprod_comp_cat_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "sku"],
+                name="unique_retail_product_sku_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.sku} — {self.name} ({self.company.name})"
+
+
+class RetailVariant(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="retail_variants",
+        db_index=True,
+    )
+    product = models.ForeignKey(
+        RetailProduct,
+        on_delete=models.CASCADE,
+        related_name="variants",
+    )
+    variant_sku = models.CharField(max_length=80)
+    size = models.CharField(max_length=40, blank=True, default="")
+    color = models.CharField(max_length=40, blank=True, default="")
+    spec_label = models.CharField(max_length=80, blank=True, default="")
+    price_override = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    stock_qty = models.IntegerField(default=0)
+    is_active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        ordering = ("id",)
+        indexes = [
+            models.Index(fields=["company", "product", "is_active"], name="op_rvar_comp_prod_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "variant_sku"],
+                name="unique_retail_variant_sku_per_company",
+            )
+        ]
+
+    def __str__(self):
+        parts = [p for p in (self.size, self.color, self.spec_label) if p]
+        label = " / ".join(parts) if parts else self.variant_sku
+        return f"{self.product.name} [{label}]"
+
+
+class RetailCustomer(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="retail_customers",
+        db_index=True,
+    )
+    customer_code = models.CharField(max_length=40)
+    full_name = models.CharField(max_length=255)
+    phone = models.CharField(max_length=50, db_index=True)
+    email = models.EmailField(blank=True, default="")
+    city = models.CharField(max_length=100, blank=True, default="")
+    address = models.TextField(blank=True, default="")
+    loyalty_points = models.IntegerField(default=0)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "phone"], name="op_rcus_comp_phone_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "customer_code"],
+                name="unique_retail_customer_code_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.customer_code} — {self.full_name}"
+
+
+class RetailOrder(models.Model):
+    TYPE_POS_WALKIN = "pos_walkin"
+    TYPE_DELIVERY = "delivery"
+    TYPE_PICKUP = "pickup"
+    ORDER_TYPE_CHOICES = [
+        (TYPE_POS_WALKIN, "POS Walk-in"),
+        (TYPE_DELIVERY, "Delivery"),
+        (TYPE_PICKUP, "Store Pickup"),
+    ]
+
+    SOURCE_POS = "pos"
+    SOURCE_WHATSAPP = "whatsapp"
+    SOURCE_WEB_AGENT = "web_agent"
+    SOURCE_DASHBOARD = "dashboard"
+    SOURCE_CHOICES = [
+        (SOURCE_POS, "POS Counter"),
+        (SOURCE_WHATSAPP, "WhatsApp AI"),
+        (SOURCE_WEB_AGENT, "Web Voice AI"),
+        (SOURCE_DASHBOARD, "Dashboard"),
+    ]
+
+    PAY_CASH = "cash"
+    PAY_CARD = "card"
+    PAY_ONLINE = "online"
+    PAY_COD = "cod"
+    PAYMENT_METHOD_CHOICES = [
+        (PAY_CASH, "Cash"),
+        (PAY_CARD, "Card"),
+        (PAY_ONLINE, "Online Transfer"),
+        (PAY_COD, "Cash on Delivery"),
+    ]
+
+    PAY_STATUS_UNPAID = "unpaid"
+    PAY_STATUS_PARTIAL = "partial"
+    PAY_STATUS_PAID = "paid"
+    PAY_STATUS_REFUNDED = "refunded"
+    PAYMENT_STATUS_CHOICES = [
+        (PAY_STATUS_UNPAID, "Unpaid"),
+        (PAY_STATUS_PARTIAL, "Partial"),
+        (PAY_STATUS_PAID, "Paid"),
+        (PAY_STATUS_REFUNDED, "Refunded"),
+    ]
+
+    STATUS_PENDING = "pending"
+    STATUS_CONFIRMED = "confirmed"
+    STATUS_PACKED = "packed"
+    STATUS_DISPATCHED = "dispatched"
+    STATUS_DELIVERED = "delivered"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_RETURNED = "returned"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending"),
+        (STATUS_CONFIRMED, "Confirmed"),
+        (STATUS_PACKED, "Packed"),
+        (STATUS_DISPATCHED, "Dispatched"),
+        (STATUS_DELIVERED, "Delivered"),
+        (STATUS_CANCELLED, "Cancelled"),
+        (STATUS_RETURNED, "Returned"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="retail_orders",
+        db_index=True,
+    )
+    order_number = models.CharField(max_length=40)
+    customer = models.ForeignKey(
+        RetailCustomer,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="orders",
+    )
+    customer_name = models.CharField(max_length=255)
+    customer_phone = models.CharField(max_length=50, blank=True, default="")
+    order_type = models.CharField(max_length=20, choices=ORDER_TYPE_CHOICES, default=TYPE_POS_WALKIN)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_POS)
+    delivery_address = models.TextField(blank=True, default="")
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    payment_method = models.CharField(max_length=20, choices=PAYMENT_METHOD_CHOICES, default=PAY_CASH)
+    payment_status = models.CharField(max_length=20, choices=PAYMENT_STATUS_CHOICES, default=PAY_STATUS_PAID, db_index=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "status", "created_at"], name="op_rord_comp_st_dt_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "order_number"],
+                name="unique_retail_order_num_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.order_number} — {self.customer_name} ({self.status})"
+
+
+class RetailOrderItem(models.Model):
+    order = models.ForeignKey(
+        RetailOrder,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    product = models.ForeignKey(
+        RetailProduct,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="order_items",
+    )
+    variant = models.ForeignKey(
+        RetailVariant,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="order_items",
+    )
+    item_title = models.CharField(max_length=255)
+    variant_label = models.CharField(max_length=160, blank=True, default="")
+    quantity = models.PositiveIntegerField(default=1)
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    cost_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    line_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+
+    def __str__(self):
+        return f"{self.quantity}x {self.item_title} ({self.order.order_number})"
+
+
+class RetailReturn(models.Model):
+    STATUS_PROCESSED = "processed"
+    STATUS_CHOICES = [
+        (STATUS_PROCESSED, "Processed"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="retail_returns",
+        db_index=True,
+    )
+    return_number = models.CharField(max_length=40)
+    order = models.ForeignKey(
+        RetailOrder,
+        on_delete=models.CASCADE,
+        related_name="returns",
+    )
+    reason = models.TextField(blank=True, default="")
+    refund_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    restock_items = models.BooleanField(default=True)
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default=STATUS_PROCESSED)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "return_number"],
+                name="unique_retail_return_num_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.return_number} — {self.order.order_number}"

@@ -83,6 +83,10 @@ import StaffAttendance from "./operations/StaffAttendance";
 import SuppliersManagement from "./operations/SuppliersManagement";
 import RetailFulfillment from "./operations/RetailFulfillment";
 import RetailReturns from "./operations/RetailReturns";
+import RetailCatalog from "./operations/RetailCatalog";
+import RetailOrdersPOS from "./operations/RetailOrdersPOS";
+import RetailCustomers from "./operations/RetailCustomers";
+import RetailReports from "./operations/RetailReports";
 
 function Home() {
   const { user, loading } = useAuth();
@@ -117,12 +121,22 @@ function isClinicUser(user) {
   return ["clinic", "polyclinic", "dental", "physio"].some((h) => t.includes(h) || l.includes(h));
 }
 
+function isRetailUser(user) {
+  if (isHospitalUser(user) || isClinicUser(user) || isPharmacyUser(user) || isRestaurantUser(user)) return false;
+  const t = String(user?.business_type || "").toLowerCase();
+  const l = String(user?.business_label || "").toLowerCase();
+  return ["retail", "shop", "boutique", "clothing", "electronics"].some((h) => t.includes(h) || l.includes(h));
+}
+
 function OwnerModulePage() {
   const { user } = useAuth();
   const { moduleKey } = useParams();
   if (moduleKey === "deliveries" && isRestaurantUser(user)) return <RestaurantDeliveriesDispatch />;
   if (moduleKey === "customers" && isRestaurantUser(user)) return <RestaurantCustomersCRM />;
   if (moduleKey === "customers" && isPharmacyUser(user)) return <PharmacyCustomers />;
+  if (moduleKey === "customers" && isRetailUser(user)) return <RetailCustomers />;
+  if ((moduleKey === "products" || moduleKey === "inventory") && isRetailUser(user)) return <RetailCatalog />;
+  if ((moduleKey === "orders" || moduleKey === "pos") && isRetailUser(user)) return <RetailOrdersPOS />;
   if (moduleKey === "orders" && isPharmacyUser(user)) return <PharmacyOrdersPOS />;
   if (moduleKey === "orders" || moduleKey === "deliveries") return <OrdersDashboard />;
   if (moduleKey === "inventory" && isRestaurantUser(user)) return <RestaurantInventoryRecipes />;
@@ -147,6 +161,7 @@ function OwnerModulePage() {
     if (isHospitalUser(user)) return <HospitalReports />;
     if (isPharmacyUser(user)) return <PharmacyReports />;
     if (isClinicUser(user)) return <ClinicReports />;
+    if (isRetailUser(user)) return <RetailReports />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics /> : <AnalyticsReports />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan />;
@@ -190,6 +205,9 @@ function ModuleGuard({ children }) {
 function StaffModulePage() {
   const { user } = useAuth();
   const { moduleKey } = useParams();
+  if ((moduleKey === "products" || moduleKey === "inventory") && isRetailUser(user)) return <RetailCatalog staff />;
+  if ((moduleKey === "orders" || moduleKey === "pos") && isRetailUser(user)) return <RetailOrdersPOS staff />;
+  if (moduleKey === "customers" && isRetailUser(user)) return <RetailCustomers staff />;
   if (moduleKey === "orders" && isPharmacyUser(user)) return <PharmacyOrdersPOS staff />;
   if (moduleKey === "orders") return <OrdersDashboard staff />;
   if (moduleKey === "inventory" && isRestaurantUser(user)) return <RestaurantInventoryRecipes staff />;
@@ -219,6 +237,7 @@ function StaffModulePage() {
     if (isHospitalUser(user)) return <HospitalReports staff />;
     if (isPharmacyUser(user)) return <PharmacyReports staff />;
     if (isClinicUser(user)) return <ClinicReports staff />;
+    if (isRetailUser(user)) return <RetailReports staff />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics staff /> : <AnalyticsReports staff />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan staff />;

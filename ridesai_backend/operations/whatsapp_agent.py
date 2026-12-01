@@ -605,6 +605,120 @@ TOOL_CHECK_PHARMACY_ORDER_STATUS = {
     },
 }
 
+TOOL_SEARCH_RETAIL_CATALOG = {
+    "type": "function",
+    "function": {
+        "name": "search_retail_catalog",
+        "description": (
+            "Searches the retail store's active product & variant catalog by product name, brand, SKU, "
+            "or category. Returns exact prices in Rs., available sizes/colors/specs, and live `stock_qty`. "
+            "ALWAYS call this BEFORE quoting prices, variants, or confirming item availability."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Product name, brand, SKU, or keyword (e.g. 'Oxford Shirt', 'Earbuds', 'RTL-1001').",
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional category filter: 'apparel', 'electronics', 'footwear', 'accessories', 'home_living', 'other'.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
+TOOL_CREATE_RETAIL_ORDER = {
+    "type": "function",
+    "function": {
+        "name": "create_retail_order",
+        "description": (
+            "Places a confirmed retail store order with atomic variant/product stock validation and deduction. "
+            "STRICT RULE: NEVER call this until the customer has explicitly provided their FULL NAME "
+            "(never use 'Guest' or WhatsApp profile name), confirmed their contact phone number, "
+            "and specified delivery address (or store pickup)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "customer_name": {
+                    "type": "string",
+                    "description": "Shopper's real full name explicitly provided in conversation.",
+                },
+                "customer_phone": {
+                    "type": "string",
+                    "description": "Confirmed contact phone number.",
+                },
+                "items": {
+                    "type": "array",
+                    "description": "List of products/variants to purchase.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "product_id": {"type": "integer"},
+                            "variant_id": {"type": "integer"},
+                            "product_name": {"type": "string"},
+                            "sku": {"type": "string"},
+                            "size": {"type": "string"},
+                            "color": {"type": "string"},
+                            "spec_label": {"type": "string"},
+                            "quantity": {"type": "integer"},
+                        },
+                        "required": ["quantity"],
+                    },
+                },
+                "order_type": {
+                    "type": "string",
+                    "enum": ["delivery", "pickup", "pos_walkin"],
+                    "description": "Whether the customer wants 'delivery' or store 'pickup'.",
+                },
+                "delivery_address": {
+                    "type": "string",
+                    "description": "Required delivery street address when order_type is 'delivery'.",
+                },
+                "payment_method": {
+                    "type": "string",
+                    "enum": ["cod", "cash", "card", "online"],
+                    "description": "Preferred payment method (default 'cod' for delivery).",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional customer order notes.",
+                },
+            },
+            "required": ["customer_name", "customer_phone", "items"],
+        },
+    },
+}
+
+TOOL_CHECK_RETAIL_ORDER_STATUS = {
+    "type": "function",
+    "function": {
+        "name": "check_retail_order_status",
+        "description": (
+            "Checks live order status (pending, confirmed, packed, dispatched, delivered, returned), "
+            "tracking summary, and total amount by order number (e.g. 'ORD-R1001') or customer phone."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "order_number": {
+                    "type": "string",
+                    "description": "Retail order number (e.g. 'ORD-R1001').",
+                },
+                "customer_phone": {
+                    "type": "string",
+                    "description": "Customer phone number.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
 TOOL_LIST_CLINIC_DOCTORS_AND_SERVICES = {
     "type": "function",
     "function": {
@@ -862,16 +976,32 @@ CATEGORY_AGENT_PROFILES = {
     },
     "retail": {
         "key": "retail",
-        "role_desc": "retail store assistant, order fulfillment, and customer return/exchange support",
-        "catalog_header": "STORE CATALOG & INVENTORY",
+        "role_desc": "retail store sales assistant, live inventory advisor, order fulfillment, and return/exchange support",
+        "catalog_header": "STORE PRODUCTS & VARIANT INVENTORY",
         "instructions": (
-            "- Primary duty is helping shoppers explore available retail merchandise, checking product stock, "
-            "taking delivery orders, checking order status, and processing returns/exchanges.\n"
-            "- PRODUCT ORDERS: Call `get_catalog_items` to verify items and prices in Rs. (PKR). Once customer confirms items and delivery address, place the order via `create_order`.\n"
-            "- ORDER TRACKING: Call `check_order_status` if the customer inquires about their recent order.\n"
-            "- RETURNS & EXCHANGES: If a customer wants to return or exchange an item, gather their details, reason, and order number (if known), then call `submit_return_request`."
+            "- Primary duty is helping shoppers browse products, check exact sizes/colors/specs and live stock quantities, "
+            "quote prices in Rs., place delivery or pickup orders, and track order statuses.\n"
+            "- LIVE STOCK VERIFICATION (STRICT): ALWAYS call `search_retail_catalog` BEFORE quoting any price, available "
+            "size/color/spec, or stock availability. STRICTLY NEVER promise out-of-stock products or variants.\n"
+            "- CUSTOMER IDENTITY & ADDRESS RULE (MANDATORY): NEVER call `create_retail_order` until the customer has explicitly "
+            "provided their FULL NAME (NEVER substitute WhatsApp profile name, 'Guest', 'Customer', 'Valued Customer', or 'WhatsApp User'), "
+            "confirmed their contact phone number, and provided their delivery address (or confirmed store pickup).\n"
+            "- ORDER CONFIRMATION: Once `create_retail_order` returns `\"success\": true`, quote the exact `order_number`, "
+            "items ordered, total amount in Rs., and order status.\n"
+            "- ORDER TRACKING: Call `check_retail_order_status` whenever the customer asks about their order status.\n"
+            "- RETURNS & EXCHANGES: If a customer wants a return or exchange, gather their details, reason, and order number, "
+            "then call `submit_return_request`."
         ),
-        "tools": [TOOL_GET_CATALOG_ITEMS, TOOL_GET_UPSELL_SUGGESTIONS, TOOL_CREATE_ORDER, TOOL_CHECK_ORDER_STATUS, TOOL_SUBMIT_RETURN_REQUEST, TOOL_LOG_UNANSWERED_QUESTION],
+        "tools": [
+            TOOL_SEARCH_RETAIL_CATALOG,
+            TOOL_CREATE_RETAIL_ORDER,
+            TOOL_CHECK_RETAIL_ORDER_STATUS,
+            TOOL_SUBMIT_RETURN_REQUEST,
+            TOOL_GET_CATALOG_ITEMS,
+            TOOL_CREATE_ORDER,
+            TOOL_CHECK_ORDER_STATUS,
+            TOOL_LOG_UNANSWERED_QUESTION,
+        ],
     },
 }
 
@@ -879,7 +1009,7 @@ CATEGORY_AGENT_PROFILES = {
 def get_category_agent_config(business_type: Optional[str]) -> Dict[str, Any]:
     """
     Returns the modular agent profile configuration for a business vertical.
-    Resolves keywords to restaurant, pharmacy, clinic, or retail.
+    Resolves keywords to restaurant, pharmacy, clinic, hospital, or retail.
     """
     raw = (business_type or "").strip().lower()
     if any(k in raw for k in ("pharm", "med", "chemist", "drug")) and "medical center" not in raw and "medical centre" not in raw:
@@ -888,7 +1018,7 @@ def get_category_agent_config(business_type: Optional[str]) -> Dict[str, Any]:
         return CATEGORY_AGENT_PROFILES["hospital"]
     if any(k in raw for k in ("clinic", "doctor", "health", "dental", "physio")):
         return CATEGORY_AGENT_PROFILES["clinic"]
-    if any(k in raw for k in ("retail", "store", "shop", "supermarket", "grocery", "mart", "general")):
+    if any(k in raw for k in ("retail", "store", "shop", "boutique", "clothing", "electronics", "supermarket", "grocery", "mart", "general")):
         return CATEGORY_AGENT_PROFILES["retail"]
     # Default to restaurant
     return CATEGORY_AGENT_PROFILES["restaurant"]
@@ -1720,6 +1850,325 @@ def check_pharmacy_order_status(
     except Exception as e:
         logger.error(f"[Pharmacy Agent] check_pharmacy_order_status error: {e}", exc_info=True)
         return {"success": False, "error": "Could not check pharmacy order status right now."}
+
+
+def search_retail_catalog(
+    company: Company,
+    query: str = "",
+    category: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Searches active RetailProduct and RetailVariant rows strictly scoped to `company`.
+    Returns Rs. selling price, available sizes/colors/specs, and live `stock_qty`.
+    """
+    try:
+        from operations.models import RetailProduct
+        from operations.retail_views import _variant_label
+
+        if not company:
+            return {"success": False, "error": "Retail store tenant context is missing."}
+
+        qs = (
+            RetailProduct.objects.filter(company=company, is_active=True)
+            .prefetch_related("variants")
+            .order_by("name", "id")
+        )
+        cat = str(category or "").strip().lower()
+        if cat and cat != "all":
+            qs = qs.filter(category=cat)
+
+        q = str(query or "").strip().lower()
+        matches = []
+        for p in qs:
+            active_vars = [v for v in p.variants.all() if v.is_active]
+            hay = f"{p.name} {p.brand} {p.sku} {p.category} {p.description}".lower()
+            var_hit = any(
+                q in f"{v.variant_sku} {v.size} {v.color} {v.spec_label}".lower()
+                for v in active_vars
+            )
+            if q and q not in hay and not var_hit:
+                # Token fallback
+                tokens = [t for t in q.split() if len(t) >= 3]
+                if not tokens or not any(t in hay or any(t in f"{v.size} {v.color} {v.spec_label}".lower() for v in active_vars) for t in tokens):
+                    continue
+
+            eff_stock = sum(int(v.stock_qty or 0) for v in active_vars) if (p.has_variants or active_vars) else int(p.stock_qty or 0)
+            matches.append({
+                "product_id": p.id,
+                "sku": p.sku,
+                "name": p.name,
+                "brand": p.brand or "",
+                "category": p.get_category_display(),
+                "selling_price": float(p.selling_price or 0),
+                "tax_percent": float(p.tax_percent or 0),
+                "stock_qty": eff_stock,
+                "in_stock": eff_stock > 0,
+                "variants": [
+                    {
+                        "variant_id": v.id,
+                        "variant_sku": v.variant_sku,
+                        "label": _variant_label(v),
+                        "size": v.size or "",
+                        "color": v.color or "",
+                        "spec_label": v.spec_label or "",
+                        "price": float(v.price_override if v.price_override is not None else p.selling_price or 0),
+                        "stock_qty": int(v.stock_qty or 0),
+                        "in_stock": int(v.stock_qty or 0) > 0,
+                    }
+                    for v in active_vars
+                ],
+            })
+
+        return {
+            "success": True,
+            "count": len(matches),
+            "products": matches[:20],
+        }
+    except Exception as e:
+        logger.error(f"[Retail Agent] search_retail_catalog error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not search retail catalog right now."}
+
+
+def create_retail_order(
+    company: Company,
+    customer_name: str,
+    customer_phone: str,
+    items: list,
+    order_type: str = "delivery",
+    delivery_address: str = "",
+    payment_method: str = "cod",
+    source: str = "whatsapp",
+    notes: str = "",
+) -> Dict[str, Any]:
+    """
+    Validates shopper identity (non-placeholder full name, confirmed phone, delivery address when
+    order_type=='delivery'), resolves requested products/variants scoped to `company`, and places an
+    atomic RetailOrder via `create_retail_order_atomic`.
+    """
+    try:
+        from operations.models import RetailOrder, RetailProduct
+        from operations.retail_views import RetailStockError, create_retail_order_atomic
+
+        if not company:
+            return {"success": False, "error": "Retail store tenant context is missing."}
+
+        clean_name = str(customer_name or "").strip()
+        if not clean_name or clean_name.lower() in _PLACEHOLDER_PATIENT_NAMES or len(clean_name) < 2:
+            return {
+                "success": False,
+                "needs_customer_name": True,
+                "error": "Please ask the customer for their full name before placing the retail order.",
+            }
+
+        clean_phone = str(customer_phone or "").strip()
+        if not clean_phone:
+            return {
+                "success": False,
+                "needs_customer_phone": True,
+                "error": "Please confirm the customer's phone number before placing the order.",
+            }
+
+        otype = str(order_type or "delivery").strip().lower()
+        if otype not in (RetailOrder.TYPE_DELIVERY, RetailOrder.TYPE_PICKUP, RetailOrder.TYPE_POS_WALKIN):
+            otype = RetailOrder.TYPE_DELIVERY
+
+        clean_addr = str(delivery_address or "").strip()
+        if otype == RetailOrder.TYPE_DELIVERY and not clean_addr:
+            return {
+                "success": False,
+                "needs_delivery_address": True,
+                "error": "Please ask the customer for their delivery address (or confirm store pickup).",
+            }
+
+        if not items or not isinstance(items, list):
+            return {"success": False, "error": "Please specify at least one product and quantity."}
+
+        all_prods = list(
+            RetailProduct.objects.filter(company=company, is_active=True).prefetch_related("variants")
+        )
+        resolved_lines = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            qty = int(raw.get("quantity") or 1)
+            pid = raw.get("product_id")
+            vid = raw.get("variant_id")
+            sku_q = str(raw.get("sku") or "").strip().lower()
+            name_q = str(raw.get("product_name") or raw.get("name") or "").strip().lower()
+            size_q = str(raw.get("size") or "").strip().lower()
+            color_q = str(raw.get("color") or "").strip().lower()
+            spec_q = str(raw.get("spec_label") or "").strip().lower()
+
+            matched_prod = None
+            matched_var = None
+
+            if pid:
+                matched_prod = next((p for p in all_prods if p.id == int(pid)), None)
+            if not matched_prod and sku_q:
+                for p in all_prods:
+                    if p.sku.lower() == sku_q:
+                        matched_prod = p
+                        break
+                    for v in p.variants.all():
+                        if v.is_active and v.variant_sku.lower() == sku_q:
+                            matched_prod = p
+                            matched_var = v
+                            break
+                    if matched_prod:
+                        break
+            if not matched_prod and name_q:
+                matched_prod = next((p for p in all_prods if name_q in p.name.lower()), None)
+            if not matched_prod and vid:
+                for p in all_prods:
+                    v = next((vx for vx in p.variants.all() if vx.is_active and vx.id == int(vid)), None)
+                    if v:
+                        matched_prod = p
+                        matched_var = v
+                        break
+
+            if not matched_prod:
+                label = raw.get("product_name") or raw.get("sku") or "requested product"
+                return {
+                    "success": False,
+                    "error": f"Could not find '{label}' in this store's active catalog. Call `search_retail_catalog` first.",
+                }
+
+            active_vars = [v for v in matched_prod.variants.all() if v.is_active]
+            if vid and not matched_var:
+                matched_var = next((v for v in active_vars if v.id == int(vid)), None)
+            if not matched_var and active_vars and (size_q or color_q or spec_q):
+                for v in active_vars:
+                    if (
+                        (not size_q or size_q == (v.size or "").lower())
+                        and (not color_q or color_q == (v.color or "").lower())
+                        and (not spec_q or spec_q in (v.spec_label or "").lower())
+                    ):
+                        matched_var = v
+                        break
+                if not matched_var:
+                    opts = ", ".join(
+                        f"{v.size} {v.color} {v.spec_label}".strip() + f" ({v.stock_qty} left)"
+                        for v in active_vars
+                    )
+                    return {
+                        "success": False,
+                        "error": f"Requested variant not found for {matched_prod.name}. Available variants: {opts}.",
+                    }
+
+            resolved_lines.append({
+                "product_id": matched_prod.id,
+                "variant_id": matched_var.id if matched_var else None,
+                "quantity": qty,
+            })
+
+        src = source if source in (
+            RetailOrder.SOURCE_WHATSAPP,
+            RetailOrder.SOURCE_WEB_AGENT,
+            RetailOrder.SOURCE_POS,
+            RetailOrder.SOURCE_DASHBOARD,
+        ) else RetailOrder.SOURCE_WHATSAPP
+
+        try:
+            order = create_retail_order_atomic(
+                company=company,
+                items=resolved_lines,
+                customer_name=clean_name,
+                customer_phone=clean_phone,
+                order_type=otype,
+                source=src,
+                delivery_address=clean_addr,
+                payment_method=payment_method or RetailOrder.PAY_COD,
+                notes=str(notes or "").strip(),
+            )
+        except RetailStockError as se:
+            return {
+                "success": False,
+                "error": se.message,
+                "code": se.code,
+                "available_qty": se.available_qty,
+                "requested_qty": se.requested_qty,
+            }
+
+        items_summary = ", ".join(
+            f"{oi.quantity}x {oi.item_title}" + (f" ({oi.variant_label})" if oi.variant_label else "")
+            for oi in order.items.all()
+        )
+        total_val = int(order.total_amount) if order.total_amount == int(order.total_amount) else float(order.total_amount)
+        return {
+            "success": True,
+            "order_id": order.id,
+            "order_number": order.order_number,
+            "customer_code": order.customer.customer_code if order.customer else "",
+            "status": order.status,
+            "status_label": order.get_status_display(),
+            "total_amount": total_val,
+            "payment_method": order.payment_method,
+            "items_summary": items_summary,
+            "confirmation_message": (
+                f"Order {order.order_number} confirmed for {order.customer_name}: {items_summary}. "
+                f"Total Rs. {total_val} ({order.get_payment_method_display()}), status: {order.get_status_display()}."
+            ),
+        }
+    except Exception as e:
+        logger.error(f"[Retail Agent] create_retail_order error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not create retail order right now."}
+
+
+def check_retail_order_status(
+    company: Company,
+    order_number: str = "",
+    customer_phone: str = "",
+) -> Dict[str, Any]:
+    """Looks up a RetailOrder strictly scoped to `company` by order_number or normalized customer phone."""
+    try:
+        from operations.models import RetailOrder
+        from operations.retail_views import _retail_normalize_phone
+
+        if not company:
+            return {"success": False, "error": "Retail store tenant context is missing."}
+
+        qs = RetailOrder.objects.filter(company=company).prefetch_related("items").order_by("-created_at", "-id")
+        order = None
+        clean_num = str(order_number or "").strip()
+        if clean_num:
+            order = qs.filter(order_number__iexact=clean_num).first()
+
+        if not order and customer_phone:
+            norm = _retail_normalize_phone(customer_phone)
+            if norm:
+                for cand in qs[:50]:
+                    if _retail_normalize_phone(cand.customer_phone) == norm:
+                        order = cand
+                        break
+
+        if not order:
+            return {
+                "success": True,
+                "found": False,
+                "message": "No matching retail order was found.",
+            }
+
+        items_summary = ", ".join(
+            f"{oi.quantity}x {oi.item_title}" + (f" ({oi.variant_label})" if oi.variant_label else "")
+            for oi in order.items.all()
+        )
+        return {
+            "success": True,
+            "found": True,
+            "order_number": order.order_number,
+            "status": order.status,
+            "status_label": order.get_status_display(),
+            "payment_status": order.payment_status,
+            "total_amount": float(order.total_amount or 0),
+            "items_summary": items_summary,
+            "tracking_summary": (
+                f"Order {order.order_number} is currently {order.get_status_display()} "
+                f"(Total Rs. {float(order.total_amount or 0):.0f}, Payment: {order.get_payment_status_display()})."
+            ),
+        }
+    except Exception as e:
+        logger.error(f"[Retail Agent] check_retail_order_status error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not check retail order status right now."}
 
 
 def list_clinic_doctors_and_services(company: Company, query: str = "") -> Dict[str, Any]:
@@ -4029,6 +4478,31 @@ def _generate_agent_reply(
                             company=company,
                             patient_phone=fn_args.get("patient_phone") or sender_phone,
                             appointment_date=fn_args.get("appointment_date"),
+                        )
+                    elif fn_name == "search_retail_catalog":
+                        tool_result = search_retail_catalog(
+                            company=company,
+                            query=fn_args.get("query") or "",
+                            category=fn_args.get("category"),
+                        )
+                    elif fn_name == "create_retail_order":
+                        rt_src = "web_agent" if conversation_obj else "whatsapp"
+                        tool_result = create_retail_order(
+                            company=company,
+                            customer_name=fn_args.get("customer_name") or "",
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
+                            items=fn_args.get("items") or [],
+                            order_type=fn_args.get("order_type") or "delivery",
+                            delivery_address=fn_args.get("delivery_address") or "",
+                            payment_method=fn_args.get("payment_method") or "cod",
+                            source=rt_src,
+                            notes=fn_args.get("notes") or "",
+                        )
+                    elif fn_name == "check_retail_order_status":
+                        tool_result = check_retail_order_status(
+                            company=company,
+                            order_number=fn_args.get("order_number") or "",
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
                         )
                     elif fn_name == "get_clinic_doctors":
                         tool_result = execute_get_clinic_doctors(

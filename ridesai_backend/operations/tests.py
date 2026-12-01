@@ -11549,3 +11549,472 @@ class HospitalParityUpgradeTests(TestCase):
         self.assertEqual(ledger_b["ledger_totals"]["total_rows"], 0)
         self.assertEqual(ledger_b["today_summary"]["total_billed_today"], 0.0)
         self.assertEqual(rep_b["financial_summary"]["gross_billed"], 0.0)
+
+
+class RetailModule1To3Tests(TestCase):
+    """
+    Tests Retail Vertical Part 1:
+    1. Product & Variant CRUD, nested variant stock sync, quick stock +/- adjust, low_stock filtering
+    2. Atomic POS & Delivery order stock deduction, rejection when requested qty exceeds stock, loyalty points accrual
+    3. Automatic stock restoration on order cancellation & on POST /orders/<id>/return/ (restock_items=True)
+    4. Customer 360° aggregation + family-safe separate RCUS codes + strict multi-tenant isolation
+    """
+
+    def setUp(self):
+        self.store_a = Company.objects.create(
+            name="UrbanThread Store A",
+            business_type="retail",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.store_b = Company.objects.create(
+            name="Other Retail Store B",
+            business_type="retail",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="retail_owner_a",
+            email="retail_a@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.store_a,
+        )
+        self.owner_b = User.objects.create_user(
+            username="retail_owner_b",
+            email="retail_b@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.store_b,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+    def test_product_variant_crud_quick_adjust_and_low_stock_filter(self):
+        # 1. Create product with 2 variants (syncs stock_qty = 12)
+        res = self.client_a.post(
+            "/api/operations/retail/products/",
+            {
+                "sku": "RTL-2001",
+                "name": "Denim Jacket",
+                "brand": "UrbanThread",
+                "category": "apparel",
+                "cost_price": 2500,
+                "selling_price": 4990,
+                "tax_percent": 0,
+                "low_stock_threshold": 5,
+                "has_variants": True,
+                "variants": [
+                    {"variant_sku": "RTL-2001-M", "size": "M", "color": "Indigo", "stock_qty": 8},
+                    {"variant_sku": "RTL-2001-L", "size": "L", "color": "Black", "stock_qty": 4},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 201)
+        shirt = res.json()
+        self.assertEqual(shirt["effective_stock"], 12)
+        self.assertFalse(shirt["is_low_stock"])
+        var_m_id = shirt["variants"][0]["id"]
+
+        # 2. Create simple low-stock product (stock=2 <= threshold 5)
+        res2 = self.client_a.post(
+            "/api/operations/retail/products/",
+            {
+                "name": "Leather Belt",
+                "category": "accessories",
+                "cost_price": 700,
+                "selling_price": 1500,
+                "stock_qty": 2,
+                "low_stock_threshold": 5,
+            },
+            format="json",
+        )
+        self.assertEqual(res2.status_code, 201)
+        belt = res2.json()
+        self.assertTrue(belt["is_low_stock"])
+
+        # 3. Quick stock adjustment on variant (+3) and simple product (+4)
+        adj_v = self.client_a.patch(
+            f"/api/operations/retail/products/{shirt['id']}/",
+            {"stock_delta": 3, "variant_id": var_m_id},
+            format="json",
+        )
+        self.assertEqual(adj_v.status_code, 200)
+        self.assertEqual(adj_v.json()["effective_stock"], 15)
+
+        adj_p = self.client_a.patch(
+            f"/api/operations/retail/products/{belt['id']}/",
+            {"stock_delta": 4},
+            format="json",
+        )
+        self.assertEqual(adj_p.status_code, 200)
+        self.assertEqual(adj_p.json()["effective_stock"], 6)
+        self.assertFalse(adj_p.json()["is_low_stock"])
+
+        # 4. Reduce belt back down (-5 -> stock=1) and test ?low_stock=true
+        self.client_a.patch(f"/api/operations/retail/products/{belt['id']}/", {"stock_delta": -5}, format="json")
+        low_res = self.client_a.get("/api/operations/retail/products/?low_stock=true").json()
+        self.assertEqual(low_res["count"], 1)
+        self.assertEqual(low_res["results"][0]["id"], belt["id"])
+
+    def test_atomic_pos_stock_deduction_rejection_and_return_cancel_restock(self):
+        from operations.models import RetailProduct, RetailVariant
+
+        prod = self.client_a.post(
+            "/api/operations/retail/products/",
+            {
+                "sku": "RTL-3001",
+                "name": "Running Shoes",
+                "category": "footwear",
+                "selling_price": 5000,
+                "tax_percent": 10,
+                "has_variants": True,
+                "variants": [
+                    {"variant_sku": "RTL-3001-42", "size": "42", "color": "White", "stock_qty": 5},
+                ],
+            },
+            format="json",
+        ).json()
+        var_id = prod["variants"][0]["id"]
+
+        # 1. Requesting qty > stock (6 > 5) must fail cleanly with 400 and leave stock=5 untouched
+        bad_res = self.client_a.post(
+            "/api/operations/retail/orders/",
+            {
+                "customer_name": "Bilal Khan",
+                "customer_phone": "03001119988",
+                "order_type": "pos_walkin",
+                "payment_method": "cash",
+                "items": [{"product_id": prod["id"], "variant_id": var_id, "quantity": 6}],
+            },
+            format="json",
+        )
+        self.assertEqual(bad_res.status_code, 400)
+        self.assertEqual(bad_res.json()["code"], "insufficient_stock")
+        self.assertEqual(bad_res.json()["available_qty"], 5)
+        self.assertEqual(RetailVariant.objects.get(pk=var_id).stock_qty, 5)
+
+        # 2. Valid POS checkout of 2 pairs: subtotal=10000, tax=1000, discount=500 -> total=10500 (105 loyalty pts)
+        ok_res = self.client_a.post(
+            "/api/operations/retail/orders/",
+            {
+                "customer_name": "Bilal Khan",
+                "customer_phone": "03001119988",
+                "order_type": "pos_walkin",
+                "payment_method": "card",
+                "discount_amount": 500,
+                "items": [{"product_id": prod["id"], "variant_id": var_id, "quantity": 2}],
+            },
+            format="json",
+        )
+        self.assertEqual(ok_res.status_code, 201)
+        ord_data = ok_res.json()
+        self.assertEqual(ord_data["subtotal"], 10000.0)
+        self.assertEqual(ord_data["tax_amount"], 1000.0)
+        self.assertEqual(ord_data["total_amount"], 10500.0)
+        self.assertEqual(RetailVariant.objects.get(pk=var_id).stock_qty, 3)
+        self.assertEqual(RetailProduct.objects.get(pk=prod["id"]).stock_qty, 3)
+
+        # 3. Return order with restock_items=True -> restores stock 3 -> 5 & sets status='returned'/'refunded'
+        ret_res = self.client_a.post(
+            f"/api/operations/retail/orders/{ord_data['id']}/return/",
+            {"reason": "Wrong size", "refund_amount": 10500, "restock_items": True},
+            format="json",
+        )
+        self.assertEqual(ret_res.status_code, 201)
+        self.assertEqual(ret_res.json()["order"]["status"], "returned")
+        self.assertEqual(ret_res.json()["order"]["payment_status"], "refunded")
+        self.assertEqual(RetailVariant.objects.get(pk=var_id).stock_qty, 5)
+
+        # 4. Delivery order deduction (2 -> stock 3) + Cancel -> restores stock 3 -> 5
+        del_res = self.client_a.post(
+            "/api/operations/retail/orders/",
+            {
+                "customer_name": "Sara Khan",
+                "customer_phone": "+923001119988",  # Same phone, different family member name!
+                "order_type": "delivery",
+                "source": "whatsapp",
+                "payment_method": "cod",
+                "delivery_address": "Gulberg Lahore",
+                "items": [{"product_id": prod["id"], "variant_id": var_id, "quantity": 2}],
+            },
+            format="json",
+        )
+        self.assertEqual(del_res.status_code, 201)
+        del_ord = del_res.json()
+        self.assertNotEqual(del_ord["customer_id"], ord_data["customer_id"])
+        self.assertEqual(RetailVariant.objects.get(pk=var_id).stock_qty, 3)
+
+        cancel_res = self.client_a.patch(
+            f"/api/operations/retail/orders/{del_ord['id']}/",
+            {"status": "cancelled"},
+            format="json",
+        )
+        self.assertEqual(cancel_res.status_code, 200)
+        self.assertEqual(RetailVariant.objects.get(pk=var_id).stock_qty, 5)
+
+    def test_customer_360_and_strict_tenant_isolation(self):
+        prod = self.client_a.post(
+            "/api/operations/retail/products/",
+            {"name": "Ceramic Mug", "category": "home_living", "selling_price": 1200, "stock_qty": 10},
+            format="json",
+        ).json()
+        order = self.client_a.post(
+            "/api/operations/retail/orders/",
+            {
+                "customer_name": "Hira Naveed",
+                "customer_phone": "03331234567",
+                "order_type": "pos_walkin",
+                "payment_method": "cash",
+                "items": [{"product_id": prod["id"], "quantity": 2}],
+            },
+            format="json",
+        ).json()
+
+        cust_id = order["customer_id"]
+        c360 = self.client_a.get(f"/api/operations/retail/customers/{cust_id}/")
+        self.assertEqual(c360.status_code, 200)
+        cdata = c360.json()
+        self.assertEqual(cdata["orders_count"], 1)
+        self.assertEqual(cdata["total_spent"], 2400.0)
+        self.assertEqual(cdata["loyalty_points"], 24)
+        self.assertEqual(len(cdata["orders"]), 1)
+
+        # Store B cannot see Store A's products, orders, or customers
+        self.assertEqual(self.client_b.get("/api/operations/retail/products/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/retail/orders/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/retail/customers/").json()["count"], 0)
+        self.assertEqual(self.client_b.get(f"/api/operations/retail/products/{prod['id']}/").status_code, 404)
+        self.assertEqual(self.client_b.get(f"/api/operations/retail/customers/{cust_id}/").status_code, 404)
+
+
+class RetailModule4To5AndAITests(TestCase):
+    """
+    Tests Retail Vertical Part 2:
+    1. GET /api/operations/retail/dashboard-ledger/ (metrics, low-stock alerts, daily ledger, totals, tenant isolation)
+    2. GET /api/operations/retail/reports/?period=30d (gross revenue, COGS, profit, category performance, top products, channels, tenant isolation)
+    3. Retail AI Tools: search_retail_catalog, create_retail_order (identity/address/stock guardrails + deduction), check_retail_order_status
+    """
+
+    def setUp(self):
+        self.store_a = Company.objects.create(
+            name="UrbanThread Store Analytics A",
+            business_type="retail",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.store_b = Company.objects.create(
+            name="Other Retail Analytics B",
+            business_type="retail",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="retail_p2_a",
+            email="retail_p2_a@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.store_a,
+        )
+        self.owner_b = User.objects.create_user(
+            username="retail_p2_b",
+            email="retail_p2_b@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.store_b,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+        # Create Apparel variant product (cost 1500, sell 3000) and Accessories low-stock product (cost 500, sell 1200, stock=3)
+        self.shirt = self.client_a.post(
+            "/api/operations/retail/products/",
+            {
+                "sku": "RTL-5001",
+                "name": "Oxford Shirt",
+                "brand": "UrbanThread",
+                "category": "apparel",
+                "cost_price": 1500,
+                "selling_price": 3000,
+                "low_stock_threshold": 5,
+                "has_variants": True,
+                "variants": [
+                    {"variant_sku": "RTL-5001-M-WHT", "size": "M", "color": "White", "stock_qty": 10},
+                    {"variant_sku": "RTL-5001-L-BLK", "size": "L", "color": "Black", "stock_qty": 2},
+                ],
+            },
+            format="json",
+        ).json()
+        self.var_m_id = self.shirt["variants"][0]["id"]
+
+        self.wallet = self.client_a.post(
+            "/api/operations/retail/products/",
+            {
+                "sku": "RTL-5002",
+                "name": "Leather Wallet",
+                "brand": "CraftHide",
+                "category": "accessories",
+                "cost_price": 500,
+                "selling_price": 1200,
+                "stock_qty": 3,
+                "low_stock_threshold": 5,
+            },
+            format="json",
+        ).json()
+
+    def test_dashboard_ledger_and_reports_endpoints_with_tenant_isolation(self):
+        today = timezone.localdate().isoformat()
+
+        # 1. Paid POS Card Order: 2x Oxford Shirt (2*3000 = 6000, COGS 3000)
+        o1 = self.client_a.post(
+            "/api/operations/retail/orders/",
+            {
+                "customer_name": "Zainab Tariq",
+                "customer_phone": "03001112233",
+                "order_type": "pos_walkin",
+                "source": "pos",
+                "payment_method": "card",
+                "items": [{"product_id": self.shirt["id"], "variant_id": self.var_m_id, "quantity": 2}],
+            },
+            format="json",
+        ).json()
+
+        # 2. Unpaid COD WhatsApp Order: 1x Leather Wallet (1200, COGS 500)
+        o2 = self.client_a.post(
+            "/api/operations/retail/orders/",
+            {
+                "customer_name": "Usman Raza",
+                "customer_phone": "03214445566",
+                "order_type": "delivery",
+                "source": "whatsapp",
+                "payment_method": "cod",
+                "delivery_address": "DHA Lahore",
+                "items": [{"product_id": self.wallet["id"], "quantity": 1}],
+            },
+            format="json",
+        ).json()
+
+        # Verify /dashboard-ledger/
+        ld_res = self.client_a.get(f"/api/operations/retail/dashboard-ledger/?date={today}")
+        self.assertEqual(ld_res.status_code, 200)
+        ld = ld_res.json()
+        self.assertEqual(ld["today_summary"]["orders_today"], 2)
+        self.assertEqual(ld["today_summary"]["gross_sales_today"], 7200.0)
+        self.assertEqual(ld["today_summary"]["collected_today"], 6000.0)
+        self.assertEqual(ld["today_summary"]["pending_cod_or_unpaid"], 1200.0)
+        self.assertEqual(ld["today_summary"]["collection_by_method"]["card"], 6000.0)
+        self.assertEqual(ld["today_summary"]["low_stock_skus_count"], 2)
+        self.assertEqual(len(ld["daily_ledger"]), 2)
+        self.assertEqual(ld["ledger_totals"]["total_billed"], 7200.0)
+        self.assertEqual(ld["ledger_totals"]["total_collected"], 6000.0)
+        self.assertEqual(ld["ledger_totals"]["total_balance_due"], 1200.0)
+
+        # Verify /reports/?period=30d
+        rep_res = self.client_a.get("/api/operations/retail/reports/?period=30d")
+        self.assertEqual(rep_res.status_code, 200)
+        rep = rep_res.json()
+        self.assertEqual(rep["financial_summary"]["gross_revenue"], 7200.0)
+        self.assertEqual(rep["financial_summary"]["estimated_cogs"], 3500.0)
+        self.assertEqual(rep["financial_summary"]["estimated_gross_profit"], 3700.0)
+        self.assertEqual(rep["financial_summary"]["total_orders"], 2)
+        self.assertEqual(rep["financial_summary"]["average_order_value"], 3600.0)
+        self.assertEqual(len(rep["daily_trend"]), 30)
+        self.assertEqual(rep["sales_by_source"]["pos"]["orders"], 1)
+        self.assertEqual(rep["sales_by_source"]["whatsapp"]["orders"], 1)
+        self.assertEqual(len(rep["category_performance"]), 2)
+        self.assertEqual(rep["top_selling_products"][0]["item_title"], "Oxford Shirt")
+
+        # Tenant B sees 0 orders / 0 revenue
+        ld_b = self.client_b.get(f"/api/operations/retail/dashboard-ledger/?date={today}").json()
+        rep_b = self.client_b.get("/api/operations/retail/reports/?period=30d").json()
+        self.assertEqual(ld_b["today_summary"]["orders_today"], 0)
+        self.assertEqual(ld_b["ledger_totals"]["total_billed"], 0.0)
+        self.assertEqual(rep_b["financial_summary"]["gross_revenue"], 0.0)
+
+    def test_retail_ai_tools_stock_and_identity_guardrails(self):
+        from operations.models import RetailOrder, RetailVariant
+        from operations.whatsapp_agent import (
+            check_retail_order_status,
+            create_retail_order,
+            search_retail_catalog,
+        )
+
+        # 1. search_retail_catalog returns live prices, variants & stock
+        srch = search_retail_catalog(company=self.store_a, query="Oxford")
+        self.assertTrue(srch["success"])
+        self.assertEqual(srch["count"], 1)
+        self.assertEqual(srch["products"][0]["variants"][0]["stock_qty"], 10)
+
+        # 2. Rejects placeholder / empty customer_name
+        for bad_name in ("", "Guest", "Customer", "WhatsApp User"):
+            bad = create_retail_order(
+                company=self.store_a,
+                customer_name=bad_name,
+                customer_phone="03009998877",
+                items=[{"product_id": self.shirt["id"], "variant_id": self.var_m_id, "quantity": 1}],
+                order_type="delivery",
+                delivery_address="Johar Town, Lahore",
+            )
+            self.assertFalse(bad["success"])
+            self.assertTrue(bad.get("needs_customer_name"))
+
+        # 3. Rejects missing delivery address for delivery orders
+        no_addr = create_retail_order(
+            company=self.store_a,
+            customer_name="Hassan Raza",
+            customer_phone="03009998877",
+            items=[{"product_id": self.shirt["id"], "variant_id": self.var_m_id, "quantity": 1}],
+            order_type="delivery",
+            delivery_address="",
+        )
+        self.assertFalse(no_addr["success"])
+        self.assertTrue(no_addr.get("needs_delivery_address"))
+
+        # 4. Rejects out-of-stock request (15 > 10) without mutating stock
+        oos = create_retail_order(
+            company=self.store_a,
+            customer_name="Hassan Raza",
+            customer_phone="03009998877",
+            items=[{"product_name": "Oxford Shirt", "size": "M", "color": "White", "quantity": 15}],
+            order_type="delivery",
+            delivery_address="Model Town, Lahore",
+        )
+        self.assertFalse(oos["success"])
+        self.assertEqual(oos["code"], "insufficient_stock")
+        self.assertEqual(oos["available_qty"], 10)
+        self.assertEqual(RetailVariant.objects.get(pk=self.var_m_id).stock_qty, 10)
+
+        # 5. Valid AI order places RetailOrder and deducts stock 10 -> 8
+        ok = create_retail_order(
+            company=self.store_a,
+            customer_name="Hassan Raza",
+            customer_phone="03009998877",
+            items=[{"product_name": "Oxford Shirt", "size": "M", "color": "White", "quantity": 2}],
+            order_type="delivery",
+            delivery_address="Model Town, Lahore",
+            payment_method="cod",
+            source="whatsapp",
+        )
+        self.assertTrue(ok["success"])
+        self.assertEqual(ok["total_amount"], 6000)
+        self.assertEqual(RetailVariant.objects.get(pk=self.var_m_id).stock_qty, 8)
+        self.assertEqual(RetailOrder.objects.filter(company=self.store_a).count(), 1)
+
+        # 6. check_retail_order_status retrieves order by order_number & by normalized phone
+        st1 = check_retail_order_status(company=self.store_a, order_number=ok["order_number"])
+        self.assertTrue(st1["found"])
+        self.assertEqual(st1["status"], "pending")
+        self.assertEqual(st1["total_amount"], 6000.0)
+
+        st2 = check_retail_order_status(company=self.store_a, customer_phone="+923009998877")
+        self.assertTrue(st2["found"])
+        self.assertEqual(st2["order_number"], ok["order_number"])
