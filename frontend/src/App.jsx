@@ -87,6 +87,10 @@ import RetailCatalog from "./operations/RetailCatalog";
 import RetailOrdersPOS from "./operations/RetailOrdersPOS";
 import RetailCustomers from "./operations/RetailCustomers";
 import RetailReports from "./operations/RetailReports";
+import GroceryInventory from "./operations/GroceryInventory";
+import GroceryOrdersPOS from "./operations/GroceryOrdersPOS";
+import GroceryCustomers from "./operations/GroceryCustomers";
+import GroceryReports from "./operations/GroceryReports";
 
 function Home() {
   const { user, loading } = useAuth();
@@ -128,6 +132,15 @@ function isRetailUser(user) {
   return ["retail", "shop", "boutique", "clothing", "electronics"].some((h) => t.includes(h) || l.includes(h));
 }
 
+function isGroceryUser(user) {
+  if (isHospitalUser(user) || isClinicUser(user) || isPharmacyUser(user) || isRestaurantUser(user) || isRetailUser(user)) {
+    return false;
+  }
+  const t = String(user?.business_type || "").toLowerCase();
+  const l = String(user?.business_label || "").toLowerCase();
+  return ["grocery", "general store", "mart", "supermarket", "kiryana"].some((h) => t.includes(h) || l.includes(h));
+}
+
 function OwnerModulePage() {
   const { user } = useAuth();
   const { moduleKey } = useParams();
@@ -135,8 +148,12 @@ function OwnerModulePage() {
   if (moduleKey === "customers" && isRestaurantUser(user)) return <RestaurantCustomersCRM />;
   if (moduleKey === "customers" && isPharmacyUser(user)) return <PharmacyCustomers />;
   if (moduleKey === "customers" && isRetailUser(user)) return <RetailCustomers />;
+  if (moduleKey === "customers" && isGroceryUser(user)) return <GroceryCustomers />;
   if ((moduleKey === "products" || moduleKey === "inventory") && isRetailUser(user)) return <RetailCatalog />;
+  if ((moduleKey === "products" || moduleKey === "inventory") && isGroceryUser(user)) return <GroceryInventory />;
+  if (moduleKey === "stock_alerts" && isGroceryUser(user)) return <GroceryInventory defaultAlertFilter="low_stock" />;
   if ((moduleKey === "orders" || moduleKey === "pos") && isRetailUser(user)) return <RetailOrdersPOS />;
+  if ((moduleKey === "orders" || moduleKey === "pos") && isGroceryUser(user)) return <GroceryOrdersPOS />;
   if (moduleKey === "orders" && isPharmacyUser(user)) return <PharmacyOrdersPOS />;
   if (moduleKey === "orders" || moduleKey === "deliveries") return <OrdersDashboard />;
   if (moduleKey === "inventory" && isRestaurantUser(user)) return <RestaurantInventoryRecipes />;
@@ -162,6 +179,7 @@ function OwnerModulePage() {
     if (isPharmacyUser(user)) return <PharmacyReports />;
     if (isClinicUser(user)) return <ClinicReports />;
     if (isRetailUser(user)) return <RetailReports />;
+    if (isGroceryUser(user)) return <GroceryReports />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics /> : <AnalyticsReports />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan />;
@@ -206,8 +224,12 @@ function StaffModulePage() {
   const { user } = useAuth();
   const { moduleKey } = useParams();
   if ((moduleKey === "products" || moduleKey === "inventory") && isRetailUser(user)) return <RetailCatalog staff />;
+  if ((moduleKey === "products" || moduleKey === "inventory") && isGroceryUser(user)) return <GroceryInventory staff />;
+  if (moduleKey === "stock_alerts" && isGroceryUser(user)) return <GroceryInventory staff defaultAlertFilter="low_stock" />;
   if ((moduleKey === "orders" || moduleKey === "pos") && isRetailUser(user)) return <RetailOrdersPOS staff />;
+  if ((moduleKey === "orders" || moduleKey === "pos") && isGroceryUser(user)) return <GroceryOrdersPOS staff />;
   if (moduleKey === "customers" && isRetailUser(user)) return <RetailCustomers staff />;
+  if (moduleKey === "customers" && isGroceryUser(user)) return <GroceryCustomers staff />;
   if (moduleKey === "orders" && isPharmacyUser(user)) return <PharmacyOrdersPOS staff />;
   if (moduleKey === "orders") return <OrdersDashboard staff />;
   if (moduleKey === "inventory" && isRestaurantUser(user)) return <RestaurantInventoryRecipes staff />;
@@ -238,6 +260,7 @@ function StaffModulePage() {
     if (isPharmacyUser(user)) return <PharmacyReports staff />;
     if (isClinicUser(user)) return <ClinicReports staff />;
     if (isRetailUser(user)) return <RetailReports staff />;
+    if (isGroceryUser(user)) return <GroceryReports staff />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics staff /> : <AnalyticsReports staff />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan staff />;

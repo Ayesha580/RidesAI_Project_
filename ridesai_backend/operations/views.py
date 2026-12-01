@@ -999,22 +999,69 @@ class PublicAgentCatalogAPIView(APIView):
     throttle_classes = [PublicAgentThrottle]
 
     def get(self, request, public_id):
+        from django.utils import timezone
         from companies.models import Company, ServiceArea
         from billing.services import get_access_state, check_company_monthly_limit
-        from operations.whatsapp_agent import get_effective_service_areas
+        from operations.whatsapp_agent import get_effective_service_areas, get_category_agent_config
         company = get_object_or_404(Company, agent_public_id=public_id)
         if not company.agent_enabled or get_access_state(company) != "ok":
             return Response({"detail": "This business catalogue is not currently available."}, status=404)
         has_quota, _ = check_company_monthly_limit(company)
-        rows = CatalogItem.objects.filter(company=company, is_available=True).select_related("inventory")[:300]
+        cat_key = get_category_agent_config(getattr(company, "business_type", "")).get("key")
         result = []
-        for item in rows:
-            inventory = getattr(item, "inventory", None)
-            result.append({
-                "id": item.id, "name": item.name, "description": item.description,
-                "price": str(item.price), "unit": item.unit,
-                "in_stock": (inventory.is_unlimited or inventory.quantity > 0) if inventory else True,
-            })
+        if cat_key == "grocery":
+            from operations.models import GroceryProduct
+            today = timezone.localdate()
+            gr_rows = GroceryProduct.objects.filter(company=company, is_active=True).order_by("category", "name")[:300]
+            for gp in gr_rows:
+                if gp.is_perishable and gp.expiry_date and gp.expiry_date < today:
+                    continue
+                qty_f = float(gp.stock_qty or 0)
+                aisle_sfx = f" • {gp.aisle_location}" if gp.aisle_location else ""
+                result.append({
+                    "id": gp.id,
+                    "sku": gp.sku,
+                    "name": gp.name,
+                    "description": f"{gp.get_category_display()}{aisle_sfx}",
+                    "price": str(gp.selling_price),
+                    "unit": gp.unit,
+                    "stock_qty": qty_f,
+                    "in_stock": qty_f > 0,
+                })
+        elif cat_key == "retail":
+            from operations.models import RetailProduct
+            rt_rows = (
+                RetailProduct.objects.filter(company=company, is_active=True)
+                .prefetch_related("variants")
+                .order_by("category", "name")[:300]
+            )
+            for rp in rt_rows:
+                active_vars = [v for v in rp.variants.all() if v.is_active]
+                eff_stock = (
+                    sum(int(v.stock_qty or 0) for v in active_vars)
+                    if (rp.has_variants or active_vars)
+                    else int(rp.stock_qty or 0)
+                )
+                result.append({
+                    "id": rp.id,
+                    "sku": rp.sku,
+                    "name": rp.name,
+                    "description": rp.description or rp.get_category_display(),
+                    "price": str(rp.selling_price),
+                    "unit": "item",
+                    "stock_qty": eff_stock,
+                    "in_stock": eff_stock > 0,
+                })
+
+        if not result:
+            rows = CatalogItem.objects.filter(company=company, is_available=True).select_related("inventory")[:300]
+            for item in rows:
+                inventory = getattr(item, "inventory", None)
+                result.append({
+                    "id": item.id, "name": item.name, "description": item.description,
+                    "price": str(item.price), "unit": item.unit,
+                    "in_stock": (inventory.is_unlimited or inventory.quantity > 0) if inventory else True,
+                })
         areas = list(ServiceArea.objects.filter(company=company, is_active=True).values("name", "area_type", "city", "country", "radius_km", "delivery_fee"))
         if not areas:
             for zone_city in get_effective_service_areas(company):
@@ -1256,18 +1303,39 @@ class PublicAgentChatAPIView(APIView):
         ) and not is_order_confirmation_or_address
 
         if should_return_menu:
-            catalog_rows = CatalogItem.objects.filter(company=company, is_available=True).select_related("inventory")[:8]
-            for itm in catalog_rows:
-                inventory = getattr(itm, "inventory", None)
-                in_stock = (inventory.is_unlimited or inventory.quantity > 0) if inventory else True
-                menu_items.append({
-                    "id": itm.id,
-                    "name": itm.name,
-                    "price": str(itm.price),
-                    "unit": itm.unit or "",
-                    "description": itm.description or "",
-                    "in_stock": in_stock,
-                })
+            if biz_context.get("grocery_catalog"):
+                for gp in biz_context["grocery_catalog"][:8]:
+                    menu_items.append({
+                        "id": gp["id"],
+                        "name": gp["name"],
+                        "price": str(gp["selling_price"]),
+                        "unit": gp["unit"] or "",
+                        "description": gp.get("category") or "",
+                        "in_stock": bool(gp.get("in_stock")),
+                    })
+            elif biz_context.get("retail_catalog"):
+                for rp in biz_context["retail_catalog"][:8]:
+                    menu_items.append({
+                        "id": rp["id"],
+                        "name": rp["name"],
+                        "price": str(rp["selling_price"]),
+                        "unit": "item",
+                        "description": rp.get("description") or rp.get("category") or "",
+                        "in_stock": bool(rp.get("in_stock")),
+                    })
+            else:
+                catalog_rows = CatalogItem.objects.filter(company=company, is_available=True).select_related("inventory")[:8]
+                for itm in catalog_rows:
+                    inventory = getattr(itm, "inventory", None)
+                    in_stock = (inventory.is_unlimited or inventory.quantity > 0) if inventory else True
+                    menu_items.append({
+                        "id": itm.id,
+                        "name": itm.name,
+                        "price": str(itm.price),
+                        "unit": itm.unit or "",
+                        "description": itm.description or "",
+                        "in_stock": in_stock,
+                    })
 
         order_summary = None
         if result and result.get("success") and result.get("order_number"):

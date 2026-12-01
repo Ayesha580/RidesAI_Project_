@@ -3164,3 +3164,263 @@ class RetailReturn(models.Model):
 
     def __str__(self):
         return f"{self.return_number} — {self.order.order_number}"
+
+
+# ============================================================================
+# Grocery / Supermarket Vertical Models (Strictly Multi-Tenant Isolated)
+# ============================================================================
+
+class GroceryProduct(models.Model):
+    CAT_PRODUCE = "produce"
+    CAT_DAIRY_EGGS = "dairy_eggs"
+    CAT_MEAT_POULTRY = "meat_poultry"
+    CAT_BAKERY = "bakery"
+    CAT_PANTRY = "pantry_staples"
+    CAT_BEVERAGES = "beverages"
+    CAT_FROZEN = "frozen"
+    CAT_HOUSEHOLD = "household"
+    CAT_OTHER = "other"
+    CATEGORY_CHOICES = [
+        (CAT_PRODUCE, "Fresh Produce"),
+        (CAT_DAIRY_EGGS, "Dairy & Eggs"),
+        (CAT_MEAT_POULTRY, "Meat & Poultry"),
+        (CAT_BAKERY, "Bakery"),
+        (CAT_PANTRY, "Pantry Staples"),
+        (CAT_BEVERAGES, "Beverages"),
+        (CAT_FROZEN, "Frozen"),
+        (CAT_HOUSEHOLD, "Household & Care"),
+        (CAT_OTHER, "Other"),
+    ]
+
+    UNIT_KG = "kg"
+    UNIT_G = "g"
+    UNIT_LITER = "liter"
+    UNIT_ML = "ml"
+    UNIT_PACK = "pack"
+    UNIT_DOZEN = "dozen"
+    UNIT_PIECE = "piece"
+    UNIT_CHOICES = [
+        (UNIT_KG, "kg"),
+        (UNIT_G, "g"),
+        (UNIT_LITER, "liter"),
+        (UNIT_ML, "ml"),
+        (UNIT_PACK, "pack"),
+        (UNIT_DOZEN, "dozen"),
+        (UNIT_PIECE, "piece"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="grocery_products",
+        db_index=True,
+    )
+    sku = models.CharField(max_length=60)
+    name = models.CharField(max_length=255)
+    brand = models.CharField(max_length=120, blank=True, default="")
+    category = models.CharField(max_length=30, choices=CATEGORY_CHOICES, default=CAT_OTHER, db_index=True)
+    unit = models.CharField(max_length=20, choices=UNIT_CHOICES, default=UNIT_PIECE)
+    cost_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    selling_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    stock_qty = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
+    low_stock_threshold = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("5.000"))
+    is_perishable = models.BooleanField(default=False)
+    expiry_date = models.DateField(null=True, blank=True, db_index=True)
+    aisle_location = models.CharField(max_length=120, blank=True, default="")
+    barcode = models.CharField(max_length=80, blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "id")
+        indexes = [
+            models.Index(fields=["company", "category", "is_active"], name="op_gprod_comp_cat_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "sku"],
+                name="unique_grocery_product_sku_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.sku} — {self.name} ({self.stock_qty} {self.unit})"
+
+
+class GroceryCustomer(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="grocery_customers",
+        db_index=True,
+    )
+    customer_code = models.CharField(max_length=40)
+    full_name = models.CharField(max_length=255)
+    phone = models.CharField(max_length=50, db_index=True)
+    area_sector = models.CharField(max_length=120, blank=True, default="")
+    delivery_address = models.TextField(blank=True, default="")
+    loyalty_points = models.IntegerField(default=0)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "phone"], name="op_gcus_comp_phone_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "customer_code"],
+                name="unique_grocery_customer_code_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.customer_code} — {self.full_name}"
+
+
+class GroceryOrder(models.Model):
+    TYPE_POS_WALKIN = "pos_walkin"
+    TYPE_DELIVERY = "delivery"
+    TYPE_PICKUP = "pickup"
+    ORDER_TYPE_CHOICES = [
+        (TYPE_POS_WALKIN, "POS Walk-in"),
+        (TYPE_DELIVERY, "Home Delivery"),
+        (TYPE_PICKUP, "Mart Pickup"),
+    ]
+
+    SOURCE_POS = "pos"
+    SOURCE_WHATSAPP = "whatsapp"
+    SOURCE_WEB_AGENT = "web_agent"
+    SOURCE_DASHBOARD = "dashboard"
+    SOURCE_CHOICES = [
+        (SOURCE_POS, "POS Counter"),
+        (SOURCE_WHATSAPP, "WhatsApp AI"),
+        (SOURCE_WEB_AGENT, "Web Voice AI"),
+        (SOURCE_DASHBOARD, "Dashboard"),
+    ]
+
+    SLOT_EXPRESS = "express"
+    SLOT_MORNING = "morning"
+    SLOT_AFTERNOON = "afternoon"
+    SLOT_EVENING = "evening"
+    SLOT_WALKIN = "walkin"
+    DELIVERY_SLOT_CHOICES = [
+        (SLOT_EXPRESS, "Express (45 min)"),
+        (SLOT_MORNING, "Morning (9 AM - 12 PM)"),
+        (SLOT_AFTERNOON, "Afternoon (12 PM - 5 PM)"),
+        (SLOT_EVENING, "Evening (5 PM - 10 PM)"),
+        (SLOT_WALKIN, "Walk-in / Counter"),
+    ]
+
+    PAY_CASH = "cash"
+    PAY_CARD = "card"
+    PAY_ONLINE = "online"
+    PAY_COD = "cod"
+    PAY_CREDIT = "credit"
+    PAYMENT_METHOD_CHOICES = [
+        (PAY_CASH, "Cash"),
+        (PAY_CARD, "Card"),
+        (PAY_ONLINE, "Online Transfer"),
+        (PAY_COD, "Cash on Delivery"),
+        (PAY_CREDIT, "Credit / Khata"),
+    ]
+
+    PAY_STATUS_UNPAID = "unpaid"
+    PAY_STATUS_PARTIAL = "partial"
+    PAY_STATUS_PAID = "paid"
+    PAY_STATUS_REFUNDED = "refunded"
+    PAYMENT_STATUS_CHOICES = [
+        (PAY_STATUS_UNPAID, "Unpaid"),
+        (PAY_STATUS_PARTIAL, "Partial"),
+        (PAY_STATUS_PAID, "Paid"),
+        (PAY_STATUS_REFUNDED, "Refunded"),
+    ]
+
+    STATUS_PENDING = "pending"
+    STATUS_CONFIRMED = "confirmed"
+    STATUS_PACKING = "packing"
+    STATUS_OUT_FOR_DELIVERY = "out_for_delivery"
+    STATUS_DELIVERED = "delivered"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending"),
+        (STATUS_CONFIRMED, "Confirmed"),
+        (STATUS_PACKING, "Packing"),
+        (STATUS_OUT_FOR_DELIVERY, "Out for Delivery"),
+        (STATUS_DELIVERED, "Delivered"),
+        (STATUS_CANCELLED, "Cancelled"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="grocery_orders",
+        db_index=True,
+    )
+    order_number = models.CharField(max_length=40)
+    customer = models.ForeignKey(
+        GroceryCustomer,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="orders",
+    )
+    customer_name = models.CharField(max_length=255)
+    customer_phone = models.CharField(max_length=50, blank=True, default="")
+    order_type = models.CharField(max_length=20, choices=ORDER_TYPE_CHOICES, default=TYPE_POS_WALKIN)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_POS)
+    delivery_slot = models.CharField(max_length=20, choices=DELIVERY_SLOT_CHOICES, default=SLOT_WALKIN)
+    delivery_address = models.TextField(blank=True, default="")
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    delivery_fee = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    payment_method = models.CharField(max_length=20, choices=PAYMENT_METHOD_CHOICES, default=PAY_CASH)
+    payment_status = models.CharField(max_length=20, choices=PAYMENT_STATUS_CHOICES, default=PAY_STATUS_PAID, db_index=True)
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "status", "created_at"], name="op_gord_comp_st_dt_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "order_number"],
+                name="unique_grocery_order_num_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.order_number} — {self.customer_name} ({self.status})"
+
+
+class GroceryOrderItem(models.Model):
+    order = models.ForeignKey(
+        GroceryOrder,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    product = models.ForeignKey(
+        GroceryProduct,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="order_items",
+    )
+    item_name = models.CharField(max_length=255)
+    unit = models.CharField(max_length=20, default="piece")
+    quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("1.000"))
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    cost_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    line_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+
+    def __str__(self):
+        return f"{self.quantity} {self.unit} x {self.item_name} ({self.order.order_number})"

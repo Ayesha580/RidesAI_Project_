@@ -719,6 +719,124 @@ TOOL_CHECK_RETAIL_ORDER_STATUS = {
     },
 }
 
+TOOL_SEARCH_GROCERY_CATALOG = {
+    "type": "function",
+    "function": {
+        "name": "search_grocery_catalog",
+        "description": (
+            "Searches the grocery mart's active, non-expired products by name, brand, SKU, or category. "
+            "Returns exact Rs. price per unit (`kg`, `liter`, `pack`, `dozen`, `piece`), live decimal "
+            "`stock_qty`, and expiry date for perishables. ALWAYS call this BEFORE quoting prices or availability."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Product name, brand, SKU, or keyword (e.g. 'Tomatoes', 'Milk', 'Atta').",
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional category: 'produce', 'dairy_eggs', 'meat_poultry', 'bakery', 'pantry_staples', 'beverages', 'frozen', 'household', 'other'.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
+TOOL_CREATE_GROCERY_ORDER = {
+    "type": "function",
+    "function": {
+        "name": "create_grocery_order",
+        "description": (
+            "Places a confirmed grocery mart order supporting multi-item fractional quantities (e.g. 1.5 kg, 0.5 kg, 2 liter) "
+            "and delivery slots ('express', 'morning', 'afternoon', 'evening'). STRICT RULE: NEVER call this until the "
+            "customer has explicitly provided their FULL NAME (never use 'Guest' or WhatsApp profile name), confirmed "
+            "their phone number, and provided their delivery address (or confirmed store pickup)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "customer_name": {
+                    "type": "string",
+                    "description": "Household shopper's real full name explicitly provided in conversation.",
+                },
+                "customer_phone": {
+                    "type": "string",
+                    "description": "Confirmed contact phone number.",
+                },
+                "items": {
+                    "type": "array",
+                    "description": "List of grocery items and fractional/whole quantities.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "product_id": {"type": "integer"},
+                            "product_name": {"type": "string"},
+                            "sku": {"type": "string"},
+                            "quantity": {
+                                "type": "number",
+                                "description": "Positive numeric quantity (supports decimals like 0.5 or 1.5 for kg/liter).",
+                            },
+                        },
+                        "required": ["quantity"],
+                    },
+                },
+                "order_type": {
+                    "type": "string",
+                    "enum": ["delivery", "pickup", "pos_walkin"],
+                    "description": "Whether the order is 'delivery' or mart 'pickup'.",
+                },
+                "delivery_slot": {
+                    "type": "string",
+                    "enum": ["express", "morning", "afternoon", "evening", "walkin"],
+                    "description": "Preferred delivery window ('express', 'morning', 'afternoon', 'evening').",
+                },
+                "delivery_address": {
+                    "type": "string",
+                    "description": "Required street address when order_type is 'delivery'.",
+                },
+                "payment_method": {
+                    "type": "string",
+                    "enum": ["cod", "cash", "card", "online", "credit"],
+                    "description": "Preferred payment method (default 'cod').",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional basket or delivery instructions.",
+                },
+            },
+            "required": ["customer_name", "customer_phone", "items"],
+        },
+    },
+}
+
+TOOL_CHECK_GROCERY_ORDER_STATUS = {
+    "type": "function",
+    "function": {
+        "name": "check_grocery_order_status",
+        "description": (
+            "Checks live grocery order status (`pending`, `confirmed`, `packing`, `out_for_delivery`, `delivered`), "
+            "delivery slot, items summary, and total amount by order number (e.g. 'ORD-G1001') or phone number."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "order_number": {
+                    "type": "string",
+                    "description": "Grocery order number (e.g. 'ORD-G1001').",
+                },
+                "customer_phone": {
+                    "type": "string",
+                    "description": "Customer phone number.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
 TOOL_LIST_CLINIC_DOCTORS_AND_SERVICES = {
     "type": "function",
     "function": {
@@ -990,7 +1108,8 @@ CATEGORY_AGENT_PROFILES = {
             "items ordered, total amount in Rs., and order status.\n"
             "- ORDER TRACKING: Call `check_retail_order_status` whenever the customer asks about their order status.\n"
             "- RETURNS & EXCHANGES: If a customer wants a return or exchange, gather their details, reason, and order number, "
-            "then call `submit_return_request`."
+            "then call `submit_return_request`.\n"
+            "- LANGUAGE & ITEM MATCHING: Reply in the same language the shopper uses in chat (polite Pakistani Roman Urdu if they spoke Urdu/Roman Urdu, English if English). Use concise item keywords in `search_retail_catalog`."
         ),
         "tools": [
             TOOL_SEARCH_RETAIL_CATALOG,
@@ -1003,13 +1122,44 @@ CATEGORY_AGENT_PROFILES = {
             TOOL_LOG_UNANSWERED_QUESTION,
         ],
     },
+    "grocery": {
+        "key": "grocery",
+        "role_desc": "grocery supermarket assistant, fresh produce & staples desk, and slotted home delivery coordinator",
+        "catalog_header": "GROCERY MART INVENTORY & FRESH PRODUCE",
+        "instructions": (
+            "- Primary duty is helping households check grocery item prices per unit (`Rs. / kg`, `liter`, `pack`, `dozen`), "
+            "freshness/expiry, taking multi-item fractional-weight baskets (`0.5 kg`, `1.5 kg`, `2 liter`), scheduling delivery slots, "
+            "and tracking active deliveries.\n"
+            "- LIVE STOCK & FRESHNESS RULE (STRICT): ALWAYS call `search_grocery_catalog` BEFORE quoting unit prices or confirming availability. "
+            "NEVER say an item visible in the live mart inventory is unavailable or out of stock. STRICTLY NEVER promise out-of-stock or expired perishable items.\n"
+            "- ROMAN URDU & MULTI-ITEM MATCHING: Understand Roman Urdu item names naturally (e.g. tamatar = Tomatoes, anday = Eggs, pyaz = Onions, doodh = Milk, chawal = Rice, atta = Flour, murgi = Chicken, cheeni = Sugar, chai = Tea, double roti = Bread). "
+            "When a shopper asks for multiple items at once, verify all items via `search_grocery_catalog` and quote exact Rs. unit prices and live stock for every item.\n"
+            "- LANGUAGE RULE: Match the customer's language in chat (polite Pakistani Roman Urdu if the customer writes in Urdu/Roman Urdu, English if English).\n"
+            "- FRACTIONAL WEIGHT & DELIVERY SLOTS: Pass exact decimal quantities in `create_grocery_order` (`1.5`, `0.5`, `2.0`), "
+            "and ask the customer for their preferred `delivery_slot` (`express`, `morning`, `afternoon`, `evening`) or mart `pickup`.\n"
+            "- CUSTOMER IDENTITY & ADDRESS RULE (MANDATORY): NEVER call `create_grocery_order` until the customer has explicitly "
+            "provided their FULL NAME (NEVER substitute WhatsApp profile name, 'Guest', 'Customer', 'Valued Customer', or 'WhatsApp User'), "
+            "confirmed their contact phone number, and provided their delivery address (or confirmed mart pickup).\n"
+            "- ORDER CONFIRMATION: Once `create_grocery_order` succeeds, state the exact `order_number`, `delivery_slot`, itemized list, "
+            "total in Rs., and status.\n"
+            "- ORDER TRACKING: Call `check_grocery_order_status` whenever the customer asks about their order status."
+        ),
+        "tools": [
+            TOOL_SEARCH_GROCERY_CATALOG,
+            TOOL_CREATE_GROCERY_ORDER,
+            TOOL_CHECK_GROCERY_ORDER_STATUS,
+            TOOL_GET_CATALOG_ITEMS,
+            TOOL_CHECK_ORDER_STATUS,
+            TOOL_LOG_UNANSWERED_QUESTION,
+        ],
+    },
 }
 
 
 def get_category_agent_config(business_type: Optional[str]) -> Dict[str, Any]:
     """
     Returns the modular agent profile configuration for a business vertical.
-    Resolves keywords to restaurant, pharmacy, clinic, hospital, or retail.
+    Resolves keywords to restaurant, pharmacy, clinic, hospital, grocery, or retail.
     """
     raw = (business_type or "").strip().lower()
     if any(k in raw for k in ("pharm", "med", "chemist", "drug")) and "medical center" not in raw and "medical centre" not in raw:
@@ -1018,7 +1168,9 @@ def get_category_agent_config(business_type: Optional[str]) -> Dict[str, Any]:
         return CATEGORY_AGENT_PROFILES["hospital"]
     if any(k in raw for k in ("clinic", "doctor", "health", "dental", "physio")):
         return CATEGORY_AGENT_PROFILES["clinic"]
-    if any(k in raw for k in ("retail", "store", "shop", "boutique", "clothing", "electronics", "supermarket", "grocery", "mart", "general")):
+    if any(k in raw for k in ("grocery", "supermarket", "kiryana", "mart")):
+        return CATEGORY_AGENT_PROFILES["grocery"]
+    if any(k in raw for k in ("retail", "store", "shop", "boutique", "clothing", "electronics", "general")):
         return CATEGORY_AGENT_PROFILES["retail"]
     # Default to restaurant
     return CATEGORY_AGENT_PROFILES["restaurant"]
@@ -1852,6 +2004,138 @@ def check_pharmacy_order_status(
         return {"success": False, "error": "Could not check pharmacy order status right now."}
 
 
+_SEARCH_STOP_WORDS = {
+    "ek", "aik", "ik", "do", "teen", "char", "paanch",
+    "kilo", "kg", "kgs", "gram", "grams", "gm", "darjan", "dozen",
+    "liter", "litre", "ltr", "pack", "packet", "bottle", "bag", "piece", "pcs",
+    "chahiye", "chahie", "mangwana", "mangwani", "dena", "dein", "bhej", "bhejo",
+    "available", "hai", "hain", "kya", "kia", "please", "pls", "sir",
+    "mujhe", "mujhay", "humain", "for", "the", "fresh", "of", "a", "an",
+    "want", "need", "order", "buy", "get", "me", "i", "to", "is", "are", "you",
+    "have", "price", "rate", "kitne", "kitna", "kitni", "ka", "ki", "ke", "se",
+    "ko", "aur", "and", "or", "with", "in", "on", "my", "some", "item", "items",
+    "product", "products",
+}
+
+_GROCERY_ROMAN_URDU_SYNONYMS = {
+    "tamatar": ["tomato"],
+    "tamaatar": ["tomato"],
+    "tamater": ["tomato"],
+    "anda": ["egg"],
+    "anday": ["egg"],
+    "ande": ["egg"],
+    "andaa": ["egg"],
+    "pyaz": ["onion"],
+    "piyaz": ["onion"],
+    "pyaaz": ["onion"],
+    "piaz": ["onion"],
+    "doodh": ["milk"],
+    "dudh": ["milk"],
+    "dood": ["milk"],
+    "chawal": ["rice"],
+    "chaawal": ["rice"],
+    "basmati": ["rice", "basmati"],
+    "atta": ["atta", "flour"],
+    "aata": ["atta", "flour"],
+    "ata": ["atta", "flour"],
+    "chakki": ["atta", "flour"],
+    "murgi": ["chicken"],
+    "murghi": ["chicken"],
+    "chiken": ["chicken"],
+    "gosht": ["chicken", "meat", "beef", "mutton"],
+    "chai": ["tea"],
+    "chaai": ["tea"],
+    "patti": ["tea"],
+    "double roti": ["bread"],
+    "roti": ["bread"],
+    "bread": ["bread"],
+    "surf": ["washing", "detergent", "powder"],
+    "sabun": ["soap", "washing"],
+    "saabun": ["soap", "washing"],
+    "aloo": ["potato"],
+    "alu": ["potato"],
+    "aaloo": ["potato"],
+    "cheeni": ["sugar"],
+    "chini": ["sugar"],
+    "tel": ["oil"],
+    "tail": ["oil"],
+    "ghee": ["oil", "ghee"],
+    "makhan": ["butter"],
+    "makkhan": ["butter"],
+    "dahi": ["yogurt", "curd"],
+    "namak": ["salt"],
+    "daal": ["dal", "lentil"],
+    "dal": ["dal", "lentil"],
+    "seb": ["apple"],
+    "kela": ["banana"],
+    "kelay": ["banana"],
+    "nimbu": ["lemon"],
+    "leemu": ["lemon"],
+    "mirch": ["chili", "pepper"],
+    "lahsan": ["garlic"],
+    "adrak": ["ginger"],
+    "kheera": ["cucumber"],
+    "gajar": ["carrot"],
+    "palak": ["spinach"],
+}
+
+
+def _stem_search_token(tok: str) -> str:
+    """Basic singular/plural normalization for product lookup tokens."""
+    if len(tok) < 4:
+        return tok
+    if tok.endswith("ies") and len(tok) >= 5:
+        return tok[:-3] + "y"
+    if tok.endswith("oes") and len(tok) >= 5:
+        return tok[:-2]
+    if any(tok.endswith(sfx) for sfx in ("ses", "xes", "ches", "shes")) and len(tok) >= 5:
+        return tok[:-2]
+    if tok.endswith("s") and not tok.endswith(("ss", "us")):
+        return tok[:-1]
+    return tok
+
+
+def _extract_search_tokens(query: str, expand_grocery: bool = False) -> List[str]:
+    """
+    Splits compound English/Roman Urdu queries into meaningful search tokens,
+    removing unit/quantity filler words, trimming simple plurals, and expanding
+    Roman Urdu grocery terms into English equivalents.
+    """
+    q = str(query or "").strip().lower()
+    if not q:
+        return []
+
+    seen = set()
+    ordered: List[str] = []
+
+    def _add(tok: str):
+        t = tok.strip().lower()
+        if t and t not in seen:
+            seen.add(t)
+            ordered.append(t)
+
+    if expand_grocery:
+        for phrase, mapped in _GROCERY_ROMAN_URDU_SYNONYMS.items():
+            if " " in phrase and phrase in q:
+                for m in mapped:
+                    _add(m)
+
+    parts = re.split(r"[,&+/|;]+|\band\b|\baur\b|\bor\b|\s+", q)
+    for raw in parts:
+        tok = re.sub(r"[^a-z0-9\-]", "", raw.strip())
+        if not tok or tok.isdigit() or len(tok) < 2 or tok in _SEARCH_STOP_WORDS:
+            continue
+        stemmed = _stem_search_token(tok)
+        _add(tok)
+        if stemmed != tok and len(stemmed) >= 2:
+            _add(stemmed)
+        if expand_grocery:
+            for key in (tok, stemmed):
+                for m in _GROCERY_ROMAN_URDU_SYNONYMS.get(key, ()):
+                    _add(m)
+    return ordered
+
+
 def search_retail_catalog(
     company: Company,
     query: str = "",
@@ -1859,7 +2143,7 @@ def search_retail_catalog(
 ) -> Dict[str, Any]:
     """
     Searches active RetailProduct and RetailVariant rows strictly scoped to `company`.
-    Returns Rs. selling price, available sizes/colors/specs, and live `stock_qty`.
+    Supports multi-item compound queries and singular/plural normalization, with browse fallback.
     """
     try:
         from operations.models import RetailProduct
@@ -1877,30 +2161,20 @@ def search_retail_catalog(
         if cat and cat != "all":
             qs = qs.filter(category=cat)
 
+        eligible = list(qs)
         q = str(query or "").strip().lower()
-        matches = []
-        for p in qs:
-            active_vars = [v for v in p.variants.all() if v.is_active]
-            hay = f"{p.name} {p.brand} {p.sku} {p.category} {p.description}".lower()
-            var_hit = any(
-                q in f"{v.variant_sku} {v.size} {v.color} {v.spec_label}".lower()
-                for v in active_vars
-            )
-            if q and q not in hay and not var_hit:
-                # Token fallback
-                tokens = [t for t in q.split() if len(t) >= 3]
-                if not tokens or not any(t in hay or any(t in f"{v.size} {v.color} {v.spec_label}".lower() for v in active_vars) for t in tokens):
-                    continue
+        tokens = _extract_search_tokens(q, expand_grocery=False) if q else []
 
-            eff_stock = sum(int(v.stock_qty or 0) for v in active_vars) if (p.has_variants or active_vars) else int(p.stock_qty or 0)
-            matches.append({
-                "product_id": p.id,
-                "sku": p.sku,
-                "name": p.name,
-                "brand": p.brand or "",
-                "category": p.get_category_display(),
-                "selling_price": float(p.selling_price or 0),
-                "tax_percent": float(p.tax_percent or 0),
+        def _serialize_retail_product(p_obj, active_vars):
+            eff_stock = sum(int(v.stock_qty or 0) for v in active_vars) if (p_obj.has_variants or active_vars) else int(p_obj.stock_qty or 0)
+            return {
+                "product_id": p_obj.id,
+                "sku": p_obj.sku,
+                "name": p_obj.name,
+                "brand": p_obj.brand or "",
+                "category": p_obj.get_category_display(),
+                "selling_price": float(p_obj.selling_price or 0),
+                "tax_percent": float(p_obj.tax_percent or 0),
                 "stock_qty": eff_stock,
                 "in_stock": eff_stock > 0,
                 "variants": [
@@ -1911,17 +2185,53 @@ def search_retail_catalog(
                         "size": v.size or "",
                         "color": v.color or "",
                         "spec_label": v.spec_label or "",
-                        "price": float(v.price_override if v.price_override is not None else p.selling_price or 0),
+                        "price": float(v.price_override if v.price_override is not None else p_obj.selling_price or 0),
                         "stock_qty": int(v.stock_qty or 0),
                         "in_stock": int(v.stock_qty or 0) > 0,
                     }
                     for v in active_vars
                 ],
-            })
+            }
 
+        scored = []
+        for p in eligible:
+            active_vars = [v for v in p.variants.all() if v.is_active]
+            hay = f"{p.name} {p.brand} {p.sku} {p.category} {p.get_category_display()} {p.description}".lower()
+            var_hay = " ".join(f"{v.variant_sku} {v.size} {v.color} {v.spec_label}" for v in active_vars).lower()
+            combined_hay = f"{hay} {var_hay}"
+            if q:
+                score = 0
+                if q in combined_hay:
+                    score += 10
+                if tokens:
+                    matched_tokens = {t for t in tokens if t in combined_hay}
+                    for t in matched_tokens:
+                        score += 3 if t in p.name.lower() else 2
+                if score <= 0:
+                    continue
+                scored.append((score, _serialize_retail_product(p, active_vars)))
+            else:
+                scored.append((1, _serialize_retail_product(p, active_vars)))
+
+        fallback_browse = False
+        if q and not scored:
+            fallback_browse = True
+            for p in eligible:
+                active_vars = [v for v in p.variants.all() if v.is_active]
+                ser = _serialize_retail_product(p, active_vars)
+                if ser["in_stock"]:
+                    scored.append((0, ser))
+            if not scored:
+                scored = [(0, _serialize_retail_product(p, [v for v in p.variants.all() if v.is_active])) for p in eligible]
+
+        if q and not fallback_browse:
+            scored.sort(key=lambda pair: (-pair[0], not pair[1]["in_stock"], pair[1]["name"].lower()))
+
+        matches = [pair[1] for pair in scored]
         return {
             "success": True,
             "count": len(matches),
+            "fallback_browse": fallback_browse,
             "products": matches[:20],
         }
     except Exception as e:
@@ -2018,6 +2328,16 @@ def create_retail_order(
                         break
             if not matched_prod and name_q:
                 matched_prod = next((p for p in all_prods if name_q in p.name.lower()), None)
+                if not matched_prod:
+                    tokens = _extract_search_tokens(name_q, expand_grocery=False)
+                    if tokens:
+                        best_score = 0
+                        for p in all_prods:
+                            hay = f"{p.name} {p.brand} {p.sku}".lower()
+                            hits = sum(1 for t in tokens if t in hay)
+                            if hits > best_score:
+                                best_score = hits
+                                matched_prod = p
             if not matched_prod and vid:
                 for p in all_prods:
                     v = next((vx for vx in p.variants.all() if vx.is_active and vx.id == int(vid)), None)
@@ -2169,6 +2489,308 @@ def check_retail_order_status(
     except Exception as e:
         logger.error(f"[Retail Agent] check_retail_order_status error: {e}", exc_info=True)
         return {"success": False, "error": "Could not check retail order status right now."}
+
+
+def search_grocery_catalog(
+    company: Company,
+    query: str = "",
+    category: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Searches active, non-expired GroceryProduct rows strictly scoped to `company`.
+    Supports Roman Urdu grocery synonyms (tamatar, anday, doodh, etc.), multi-item
+    compound queries ("ek kilo tamatar aur ek darjan anday"), plural trimming, and
+    returns active in-stock items as a browse fallback instead of an empty list.
+    """
+    try:
+        from operations.models import GroceryProduct
+
+        if not company:
+            return {"success": False, "error": "Grocery mart tenant context is missing."}
+
+        today = timezone.localdate()
+        qs = GroceryProduct.objects.filter(company=company, is_active=True).order_by("name", "id")
+        cat = str(category or "").strip().lower()
+        if cat and cat != "all":
+            qs = qs.filter(category=cat)
+
+        eligible = [
+            p for p in qs
+            if not (p.is_perishable and p.expiry_date and p.expiry_date < today)
+        ]
+
+        def _serialize_grocery_product(p_obj):
+            qty_f = float(p_obj.stock_qty or 0)
+            return {
+                "product_id": p_obj.id,
+                "sku": p_obj.sku,
+                "name": p_obj.name,
+                "brand": p_obj.brand or "",
+                "category": p_obj.get_category_display(),
+                "unit": p_obj.unit,
+                "selling_price": float(p_obj.selling_price or 0),
+                "stock_qty": qty_f,
+                "in_stock": qty_f > 0,
+                "is_perishable": bool(p_obj.is_perishable),
+                "expiry_date": p_obj.expiry_date.isoformat() if p_obj.expiry_date else None,
+            }
+
+        q = str(query or "").strip().lower()
+        tokens = _extract_search_tokens(q, expand_grocery=True) if q else []
+
+        scored = []
+        for p in eligible:
+            hay = f"{p.name} {p.brand} {p.sku} {p.category} {p.get_category_display()} {p.aisle_location}".lower()
+            if q:
+                score = 0
+                if q in hay:
+                    score += 10
+                if tokens:
+                    matched_tokens = {t for t in tokens if t in hay}
+                    for t in matched_tokens:
+                        score += 3 if t in p.name.lower() else 2
+                if score <= 0:
+                    continue
+                scored.append((score, _serialize_grocery_product(p)))
+            else:
+                scored.append((1, _serialize_grocery_product(p)))
+
+        fallback_browse = False
+        if q and not scored:
+            fallback_browse = True
+            for p in eligible:
+                if float(p.stock_qty or 0) > 0:
+                    scored.append((0, _serialize_grocery_product(p)))
+            if not scored:
+                scored = [(0, _serialize_grocery_product(p)) for p in eligible]
+
+        if q and not fallback_browse:
+            scored.sort(key=lambda pair: (-pair[0], not pair[1]["in_stock"], pair[1]["name"].lower()))
+
+        matches = [pair[1] for pair in scored]
+        return {
+            "success": True,
+            "count": len(matches),
+            "fallback_browse": fallback_browse,
+            "products": matches[:25],
+        }
+    except Exception as e:
+        logger.error(f"[Grocery Agent] search_grocery_catalog error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not search grocery catalog right now."}
+
+
+def create_grocery_order(
+    company: Company,
+    customer_name: str,
+    customer_phone: str,
+    items: list,
+    order_type: str = "delivery",
+    delivery_slot: str = "express",
+    delivery_address: str = "",
+    payment_method: str = "cod",
+    source: str = "whatsapp",
+    notes: str = "",
+) -> Dict[str, Any]:
+    """
+    Validates shopper identity (full name, phone, delivery address for delivery orders),
+    resolves multi-item fractional quantities strictly scoped to `company`, and creates an
+    atomic GroceryOrder via `create_grocery_order_atomic`.
+    """
+    try:
+        from operations.models import GroceryOrder, GroceryProduct
+        from operations.grocery_ops_views import GroceryStockError, create_grocery_order_atomic
+
+        if not company:
+            return {"success": False, "error": "Grocery mart tenant context is missing."}
+
+        clean_name = str(customer_name or "").strip()
+        if not clean_name or clean_name.lower() in _PLACEHOLDER_PATIENT_NAMES or len(clean_name) < 2:
+            return {
+                "success": False,
+                "needs_customer_name": True,
+                "error": "Please ask the shopper for their full name before placing the grocery order.",
+            }
+
+        clean_phone = str(customer_phone or "").strip()
+        if not clean_phone:
+            return {
+                "success": False,
+                "needs_customer_phone": True,
+                "error": "Please confirm the contact phone number before placing the order.",
+            }
+
+        otype = str(order_type or "delivery").strip().lower()
+        if otype not in (GroceryOrder.TYPE_DELIVERY, GroceryOrder.TYPE_PICKUP, GroceryOrder.TYPE_POS_WALKIN):
+            otype = GroceryOrder.TYPE_DELIVERY
+
+        clean_addr = str(delivery_address or "").strip()
+        if otype == GroceryOrder.TYPE_DELIVERY and not clean_addr:
+            return {
+                "success": False,
+                "needs_delivery_address": True,
+                "error": "Please ask the shopper for their delivery address (or confirm mart pickup).",
+            }
+
+        if not items or not isinstance(items, list):
+            return {"success": False, "error": "Please specify at least one grocery item and quantity."}
+
+        all_prods = list(GroceryProduct.objects.filter(company=company, is_active=True))
+        resolved_lines = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            qty_val = raw.get("quantity")
+            pid = raw.get("product_id")
+            sku_q = str(raw.get("sku") or "").strip().lower()
+            name_q = str(raw.get("product_name") or raw.get("item_name") or raw.get("name") or "").strip().lower()
+
+            matched = None
+            if pid:
+                matched = next((p for p in all_prods if p.id == int(pid)), None)
+            if not matched and sku_q:
+                matched = next((p for p in all_prods if p.sku.lower() == sku_q), None)
+            if not matched and name_q:
+                matched = next((p for p in all_prods if name_q in p.name.lower()), None)
+                if not matched:
+                    tokens = _extract_search_tokens(name_q, expand_grocery=True)
+                    if tokens:
+                        best_score = 0
+                        for p in all_prods:
+                            hay = f"{p.name} {p.brand} {p.sku}".lower()
+                            hits = sum(1 for t in tokens if t in hay)
+                            if hits == len(tokens):
+                                matched = p
+                                break
+                            if hits > best_score:
+                                best_score = hits
+                                matched = p
+
+            if not matched:
+                label = raw.get("product_name") or raw.get("item_name") or raw.get("sku") or "requested item"
+                return {
+                    "success": False,
+                    "error": f"Could not find '{label}' in this mart's active inventory. Call `search_grocery_catalog` first.",
+                }
+
+            resolved_lines.append({
+                "product_id": matched.id,
+                "quantity": qty_val,
+            })
+
+        src = source if source in (
+            GroceryOrder.SOURCE_WHATSAPP,
+            GroceryOrder.SOURCE_WEB_AGENT,
+            GroceryOrder.SOURCE_POS,
+            GroceryOrder.SOURCE_DASHBOARD,
+        ) else GroceryOrder.SOURCE_WHATSAPP
+
+        try:
+            order = create_grocery_order_atomic(
+                company=company,
+                items=resolved_lines,
+                customer_name=clean_name,
+                customer_phone=clean_phone,
+                order_type=otype,
+                source=src,
+                delivery_slot=delivery_slot,
+                delivery_address=clean_addr,
+                payment_method=payment_method or GroceryOrder.PAY_COD,
+                notes=str(notes or "").strip(),
+            )
+        except GroceryStockError as se:
+            return {
+                "success": False,
+                "error": se.message,
+                "code": se.code,
+                "available_qty": se.available_qty,
+                "unit": se.unit,
+                "requested_qty": se.requested_qty,
+            }
+
+        items_summary = ", ".join(
+            f"{float(oi.quantity):g} {oi.unit} {oi.item_name}"
+            for oi in order.items.all()
+        )
+        total_val = int(order.total_amount) if order.total_amount == int(order.total_amount) else float(order.total_amount)
+        return {
+            "success": True,
+            "order_id": order.id,
+            "order_number": order.order_number,
+            "customer_code": order.customer.customer_code if order.customer else "",
+            "delivery_slot": order.delivery_slot,
+            "delivery_slot_label": order.get_delivery_slot_display(),
+            "status": order.status,
+            "status_label": order.get_status_display(),
+            "total_amount": total_val,
+            "payment_method": order.payment_method,
+            "items_summary": items_summary,
+            "confirmation_message": (
+                f"Order {order.order_number} confirmed for {order.customer_name} ({order.get_delivery_slot_display()}): "
+                f"{items_summary}. Total Rs. {total_val} ({order.get_payment_method_display()}), status: {order.get_status_display()}."
+            ),
+        }
+    except Exception as e:
+        logger.error(f"[Grocery Agent] create_grocery_order error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not create grocery order right now."}
+
+
+def check_grocery_order_status(
+    company: Company,
+    order_number: str = "",
+    customer_phone: str = "",
+) -> Dict[str, Any]:
+    """Looks up a GroceryOrder strictly scoped to `company` by order_number or normalized phone."""
+    try:
+        from operations.models import GroceryOrder
+        from operations.grocery_ops_views import _grocery_normalize_phone
+
+        if not company:
+            return {"success": False, "error": "Grocery mart tenant context is missing."}
+
+        qs = GroceryOrder.objects.filter(company=company).prefetch_related("items").order_by("-created_at", "-id")
+        order = None
+        clean_num = str(order_number or "").strip()
+        if clean_num:
+            order = qs.filter(order_number__iexact=clean_num).first()
+
+        if not order and customer_phone:
+            norm = _grocery_normalize_phone(customer_phone)
+            if norm:
+                for cand in qs[:50]:
+                    if _grocery_normalize_phone(cand.customer_phone) == norm:
+                        order = cand
+                        break
+
+        if not order:
+            return {
+                "success": True,
+                "found": False,
+                "message": "No matching grocery order was found.",
+            }
+
+        items_summary = ", ".join(
+            f"{float(oi.quantity):g} {oi.unit} {oi.item_name}"
+            for oi in order.items.all()
+        )
+        return {
+            "success": True,
+            "found": True,
+            "order_number": order.order_number,
+            "status": order.status,
+            "status_label": order.get_status_display(),
+            "delivery_slot": order.delivery_slot,
+            "delivery_slot_label": order.get_delivery_slot_display(),
+            "payment_status": order.payment_status,
+            "total_amount": float(order.total_amount or 0),
+            "items_summary": items_summary,
+            "tracking_summary": (
+                f"Order {order.order_number} ({order.get_delivery_slot_display()}) is currently "
+                f"{order.get_status_display()} — Total Rs. {float(order.total_amount or 0):.0f} ({order.get_payment_status_display()})."
+            ),
+        }
+    except Exception as e:
+        logger.error(f"[Grocery Agent] check_grocery_order_status error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not check grocery order status right now."}
 
 
 def list_clinic_doctors_and_services(company: Company, query: str = "") -> Dict[str, Any]:
@@ -2794,8 +3416,64 @@ def execute_book_table_reservation(
 def execute_get_catalog_items(company: Company, search_query: Optional[str] = None) -> Dict[str, Any]:
     """
     Fetches active catalog items strictly isolated to the specified tenant company.
+    Supports Grocery (`GroceryProduct`), Retail (`RetailProduct`/`RetailVariant`),
+    and legacy `CatalogItem` businesses seamlessly.
     """
     try:
+        cat_key = get_category_agent_config(getattr(company, "business_type", "")).get("key")
+        if cat_key == "grocery":
+            from operations.models import GroceryProduct
+            if GroceryProduct.objects.filter(company=company, is_active=True).exists():
+                gr_res = search_grocery_catalog(company=company, query=search_query or "")
+                if gr_res.get("success"):
+                    items_list = [
+                        {
+                            "id": p["product_id"],
+                            "sku": p["sku"],
+                            "name": p["name"],
+                            "price": str(p["selling_price"]),
+                            "unit": p["unit"],
+                            "category": p["category"],
+                            "description": p["brand"],
+                            "in_stock": p["in_stock"],
+                            "stock": f"{p['stock_qty']:g} {p['unit']} available" if p["in_stock"] else "OUT OF STOCK",
+                            "is_perishable": p["is_perishable"],
+                            "expiry_date": p["expiry_date"],
+                        }
+                        for p in gr_res.get("products", [])
+                    ]
+                    return {
+                        "success": True,
+                        "company_name": company.name,
+                        "count": len(items_list),
+                        "items": items_list,
+                    }
+        elif cat_key == "retail":
+            from operations.models import RetailProduct
+            if RetailProduct.objects.filter(company=company, is_active=True).exists():
+                rt_res = search_retail_catalog(company=company, query=search_query or "")
+                if rt_res.get("success"):
+                    items_list = [
+                        {
+                            "id": p["product_id"],
+                            "sku": p["sku"],
+                            "name": p["name"],
+                            "price": str(p["selling_price"]),
+                            "category": p["category"],
+                            "description": p["brand"],
+                            "in_stock": p["in_stock"],
+                            "stock": f"{p['stock_qty']} available" if p["in_stock"] else "OUT OF STOCK",
+                            "variants": p["variants"],
+                        }
+                        for p in rt_res.get("products", [])
+                    ]
+                    return {
+                        "success": True,
+                        "company_name": company.name,
+                        "count": len(items_list),
+                        "items": items_list,
+                    }
+
         qs = CatalogItem.objects.filter(company=company, is_available=True).select_related("category")
         if search_query and search_query.strip():
             q = search_query.strip()
@@ -3508,6 +4186,8 @@ def get_business_context_for_company(company: Optional[Company]) -> Dict[str, An
         "enable_upselling": bool(getattr(company, "enable_upselling", True)) if company else False,
         "upsell_candidates": [],
         "catalog": [],
+        "grocery_catalog": [],
+        "retail_catalog": [],
         "knowledge": [],
         "hours": [],
     }
@@ -3528,6 +4208,68 @@ def get_business_context_for_company(company: Optional[Company]) -> Dict[str, An
         context["catalog"] = items
         if context["enable_upselling"]:
             context["upsell_candidates"] = get_upsell_suggestions(company, ordered_item_names=[], max_suggestions=3)
+
+        cat_key = get_category_agent_config(context["business_type"]).get("key")
+        if cat_key == "grocery":
+            from operations.models import GroceryProduct
+            today_local = timezone.localdate()
+            gr_qs = GroceryProduct.objects.filter(company=company, is_active=True).order_by("category", "name")[:50]
+            gr_items = []
+            for gp in gr_qs:
+                if gp.is_perishable and gp.expiry_date and gp.expiry_date < today_local:
+                    continue
+                qty_f = float(gp.stock_qty or 0)
+                gr_items.append({
+                    "id": gp.id,
+                    "sku": gp.sku,
+                    "name": gp.name,
+                    "brand": gp.brand or "",
+                    "category": gp.get_category_display(),
+                    "unit": gp.unit,
+                    "selling_price": float(gp.selling_price or 0),
+                    "stock_qty": qty_f,
+                    "in_stock": qty_f > 0,
+                    "is_perishable": bool(gp.is_perishable),
+                    "expiry_date": gp.expiry_date.isoformat() if gp.expiry_date else None,
+                    "aisle_location": gp.aisle_location or "",
+                })
+            context["grocery_catalog"] = gr_items
+        elif cat_key == "retail":
+            from operations.models import RetailProduct
+            from operations.retail_views import _variant_label
+            rt_qs = (
+                RetailProduct.objects.filter(company=company, is_active=True)
+                .prefetch_related("variants")
+                .order_by("category", "name")[:50]
+            )
+            rt_items = []
+            for rp in rt_qs:
+                active_vars = [v for v in rp.variants.all() if v.is_active]
+                eff_stock = (
+                    sum(int(v.stock_qty or 0) for v in active_vars)
+                    if (rp.has_variants or active_vars)
+                    else int(rp.stock_qty or 0)
+                )
+                rt_items.append({
+                    "id": rp.id,
+                    "sku": rp.sku,
+                    "name": rp.name,
+                    "brand": rp.brand or "",
+                    "category": rp.get_category_display(),
+                    "description": rp.description or "",
+                    "selling_price": float(rp.selling_price or 0),
+                    "stock_qty": eff_stock,
+                    "in_stock": eff_stock > 0,
+                    "variants": [
+                        {
+                            "label": _variant_label(v),
+                            "stock_qty": int(v.stock_qty or 0),
+                            "price": float(v.price_override if v.price_override is not None else rp.selling_price or 0),
+                        }
+                        for v in active_vars
+                    ],
+                })
+            context["retail_catalog"] = rt_items
 
         # Fetch approved FAQs and business knowledge
         faqs = list(
@@ -3743,41 +4485,75 @@ def _build_system_prompt(
     catalog_header = cat_cfg["catalog_header"]
     category_instructions = cat_cfg["instructions"]
 
-    # Format catalog items (including available restaurant modifiers/add-ons with extra prices)
+    # Format catalog items (vertical-aware for Grocery, Retail, and Restaurant/General)
     catalog_lines = []
-    for item in context.get("catalog", []):
-        price = f"Rs. {float(item['price']):.2f}" if item.get("price") else "Price on request"
-        desc = f" - {item['description']}" if item.get("description") else ""
-        mod_parts = []
-        for grp in (item.get("modifiers_schema") or []):
-            if not isinstance(grp, dict):
-                continue
-            grp_name = grp.get("group") or grp.get("name") or "Options"
-            opts = []
-            for opt in (grp.get("options") or []):
-                if isinstance(opt, dict) and opt.get("name"):
-                    op_price = float(opt.get("price") or 0)
-                    opts.append(f"{opt['name']} (+Rs. {op_price:.0f})" if op_price > 0 else f"{opt['name']}")
-            if opts:
-                mod_parts.append(f"{grp_name}: {', '.join(opts)}")
-        mod_str = f" [Modifiers: {' | '.join(mod_parts)}]" if mod_parts else ""
-        oos_tag = " [OUT OF STOCK]" if item.get("is_out_of_stock") else ""
-        catalog_lines.append(f"• {item['name']}{oos_tag}: {price}{desc}{mod_str}")
-    
-    if catalog_lines:
+    if cat_cfg.get("key") == "grocery" and context.get("grocery_catalog"):
+        for gp in context["grocery_catalog"]:
+            p_val = float(gp.get("selling_price") or 0)
+            price_txt = f"Rs. {int(p_val)}" if p_val == int(p_val) else f"Rs. {p_val:.2f}"
+            qty_f = float(gp.get("stock_qty") or 0)
+            stock_tag = f"Stock: {qty_f:g} {gp.get('unit', 'unit')} [In Stock]" if qty_f > 0 else "[OUT OF STOCK]"
+            catalog_lines.append(
+                f"• {gp['name']} (SKU: {gp.get('sku', '')}) — {price_txt} / {gp.get('unit', 'unit')} | {stock_tag}"
+            )
         catalog_str = (
             "\n".join(catalog_lines)
-            + "\n\n[OUT-OF-STOCK RULE]: NEVER confirm or place an order for any dish marked [OUT OF STOCK]. "
-            "Politely inform the customer it is currently unavailable and suggest available alternatives from the menu.\n"
-            "[MODIFIER PRICING RULE]: Whenever a customer requests ANY add-on, size, or option listed in [Modifiers: ...] "
-            "(e.g. Extra Cheese +Rs. 100, Large +Rs. 150), you MUST pass it inside `selected_modifiers` when calling `create_order` "
-            "(NEVER only inside `special_instructions`) and quote the updated total including all modifier prices."
+            + "\n\n[LIVE GROCERY CATALOG RULE]: All items above are LIVE from this mart's PostgreSQL inventory. "
+            "NEVER say an in-stock item listed above is unavailable or out of stock. "
+            "Always call `search_grocery_catalog` to double-check items or Roman Urdu names (e.g. tamatar=Tomatoes, anday=Eggs, pyaz=Onions, doodh=Milk, chawal=Rice, atta=Flour), "
+            "and use `create_grocery_order` to place orders."
+        )
+    elif cat_cfg.get("key") == "retail" and context.get("retail_catalog"):
+        for rp in context["retail_catalog"]:
+            p_val = float(rp.get("selling_price") or 0)
+            price_txt = f"Rs. {int(p_val)}" if p_val == int(p_val) else f"Rs. {p_val:.2f}"
+            qty_i = int(rp.get("stock_qty") or 0)
+            stock_tag = f"Stock: {qty_i} [In Stock]" if qty_i > 0 else "[OUT OF STOCK]"
+            var_parts = [f"{v['label']} ({v['stock_qty']})" for v in (rp.get("variants") or []) if v.get("label")]
+            var_str = f" | Variants: {', '.join(var_parts)}" if var_parts else ""
+            catalog_lines.append(
+                f"• {rp['name']} (SKU: {rp.get('sku', '')}) — {price_txt} | {stock_tag}{var_str}"
+            )
+        catalog_str = (
+            "\n".join(catalog_lines)
+            + "\n\n[LIVE RETAIL CATALOG RULE]: All products and variants above are LIVE from this store's inventory. "
+            "NEVER say an in-stock product or variant listed above is unavailable. "
+            "Always call `search_retail_catalog` to verify live variant stock and `create_retail_order` to place orders."
         )
     else:
-        catalog_str = (
-            f"No catalog items are currently active. If a customer asks to view items or order, "
-            f"politely inform them that the store catalog is currently being updated."
-        )
+        for item in context.get("catalog", []):
+            price = f"Rs. {float(item['price']):.2f}" if item.get("price") else "Price on request"
+            desc = f" - {item['description']}" if item.get("description") else ""
+            mod_parts = []
+            for grp in (item.get("modifiers_schema") or []):
+                if not isinstance(grp, dict):
+                    continue
+                grp_name = grp.get("group") or grp.get("name") or "Options"
+                opts = []
+                for opt in (grp.get("options") or []):
+                    if isinstance(opt, dict) and opt.get("name"):
+                        op_price = float(opt.get("price") or 0)
+                        opts.append(f"{opt['name']} (+Rs. {op_price:.0f})" if op_price > 0 else f"{opt['name']}")
+                if opts:
+                    mod_parts.append(f"{grp_name}: {', '.join(opts)}")
+            mod_str = f" [Modifiers: {' | '.join(mod_parts)}]" if mod_parts else ""
+            oos_tag = " [OUT OF STOCK]" if item.get("is_out_of_stock") else ""
+            catalog_lines.append(f"• {item['name']}{oos_tag}: {price}{desc}{mod_str}")
+
+        if catalog_lines:
+            catalog_str = (
+                "\n".join(catalog_lines)
+                + "\n\n[OUT-OF-STOCK RULE]: NEVER confirm or place an order for any dish marked [OUT OF STOCK]. "
+                "Politely inform the customer it is currently unavailable and suggest available alternatives from the menu.\n"
+                "[MODIFIER PRICING RULE]: Whenever a customer requests ANY add-on, size, or option listed in [Modifiers: ...] "
+                "(e.g. Extra Cheese +Rs. 100, Large +Rs. 150), you MUST pass it inside `selected_modifiers` when calling `create_order` "
+                "(NEVER only inside `special_instructions`) and quote the updated total including all modifier prices."
+            )
+        else:
+            catalog_str = (
+                f"No catalog items are currently active. If a customer asks to view items or order, "
+                f"politely inform them that the store catalog is currently being updated."
+            )
 
     # Format knowledge base FAQs
     kb_lines = []
@@ -4500,6 +5276,32 @@ def _generate_agent_reply(
                         )
                     elif fn_name == "check_retail_order_status":
                         tool_result = check_retail_order_status(
+                            company=company,
+                            order_number=fn_args.get("order_number") or "",
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
+                        )
+                    elif fn_name == "search_grocery_catalog":
+                        tool_result = search_grocery_catalog(
+                            company=company,
+                            query=fn_args.get("query") or "",
+                            category=fn_args.get("category"),
+                        )
+                    elif fn_name == "create_grocery_order":
+                        gr_src = "web_agent" if conversation_obj else "whatsapp"
+                        tool_result = create_grocery_order(
+                            company=company,
+                            customer_name=fn_args.get("customer_name") or "",
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
+                            items=fn_args.get("items") or [],
+                            order_type=fn_args.get("order_type") or "delivery",
+                            delivery_slot=fn_args.get("delivery_slot") or "express",
+                            delivery_address=fn_args.get("delivery_address") or "",
+                            payment_method=fn_args.get("payment_method") or "cod",
+                            source=gr_src,
+                            notes=fn_args.get("notes") or "",
+                        )
+                    elif fn_name == "check_grocery_order_status":
+                        tool_result = check_grocery_order_status(
                             company=company,
                             order_number=fn_args.get("order_number") or "",
                             customer_phone=fn_args.get("customer_phone") or sender_phone,
