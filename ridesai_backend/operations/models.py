@@ -2517,3 +2517,345 @@ class PharmacyRefillReminder(models.Model):
 
     def __str__(self):
         return f"Refill: {self.customer.full_name} — {self.medicine.brand_name} ({self.next_refill_date})"
+
+
+# ============================================================================
+# Clinic Vertical Models (Strictly Multi-Tenant Isolated via Company)
+# ============================================================================
+
+class ClinicDoctor(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="clinic_doctors",
+        db_index=True,
+    )
+    full_name = models.CharField(max_length=255)
+    specialization = models.CharField(max_length=160, blank=True, default="General Physician")
+    qualification = models.CharField(max_length=255, blank=True, default="")
+    consultation_fee = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1500.00"))
+    follow_up_fee = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("800.00"))
+    room_number = models.CharField(max_length=50, blank=True, default="")
+    available_days = models.JSONField(default=list, blank=True)
+    start_time = models.TimeField(null=True, blank=True)
+    end_time = models.TimeField(null=True, blank=True)
+    slot_duration_minutes = models.PositiveIntegerField(default=15)
+    phone = models.CharField(max_length=50, blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("full_name", "id")
+        indexes = [
+            models.Index(fields=["company", "is_active"], name="op_cdoc_comp_act_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.full_name} ({self.specialization})"
+
+
+class ClinicService(models.Model):
+    CAT_CONSULTATION = "consultation"
+    CAT_PROCEDURE = "procedure"
+    CAT_DIAGNOSTIC = "diagnostic"
+    CAT_FOLLOW_UP = "follow_up"
+    CAT_OTHER = "other"
+    CATEGORY_CHOICES = [
+        (CAT_CONSULTATION, "Consultation"),
+        (CAT_PROCEDURE, "Procedure"),
+        (CAT_DIAGNOSTIC, "Diagnostic"),
+        (CAT_FOLLOW_UP, "Follow-Up"),
+        (CAT_OTHER, "Other"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="clinic_services",
+        db_index=True,
+    )
+    name = models.CharField(max_length=200)
+    category = models.CharField(max_length=32, choices=CATEGORY_CHOICES, default=CAT_CONSULTATION)
+    price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    duration_minutes = models.PositiveIntegerField(default=15)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("category", "name")
+        indexes = [
+            models.Index(fields=["company", "is_active"], name="op_csrv_comp_act_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.name} (Rs. {self.price})"
+
+
+class ClinicPatient(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="clinic_patients",
+        db_index=True,
+    )
+    patient_code = models.CharField(max_length=40)
+    full_name = models.CharField(max_length=255)
+    phone = models.CharField(max_length=50, db_index=True)
+    gender = models.CharField(max_length=20, blank=True, default="")
+    age = models.PositiveIntegerField(null=True, blank=True)
+    blood_group = models.CharField(max_length=12, blank=True, default="")
+    allergies = models.TextField(blank=True, default="")
+    medical_history = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "full_name")
+        indexes = [
+            models.Index(fields=["company", "phone"], name="op_cpat_comp_phone_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "patient_code"],
+                name="unique_clinic_patient_code_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.patient_code} — {self.full_name}"
+
+
+class ClinicAppointment(models.Model):
+    VISIT_NEW = "new"
+    VISIT_FOLLOW_UP = "follow_up"
+    VISIT_PROCEDURE = "procedure"
+    VISIT_TYPE_CHOICES = [
+        (VISIT_NEW, "New Visit"),
+        (VISIT_FOLLOW_UP, "Follow-Up"),
+        (VISIT_PROCEDURE, "Procedure"),
+    ]
+
+    SRC_RECEPTION = "reception"
+    SRC_WHATSAPP = "whatsapp"
+    SRC_WEB_AGENT = "web_agent"
+    SRC_DASHBOARD = "dashboard"
+    SOURCE_CHOICES = [
+        (SRC_RECEPTION, "Reception"),
+        (SRC_WHATSAPP, "WhatsApp AI"),
+        (SRC_WEB_AGENT, "Web Voice AI"),
+        (SRC_DASHBOARD, "Dashboard"),
+    ]
+
+    STATUS_SCHEDULED = "scheduled"
+    STATUS_CHECKED_IN = "checked_in"
+    STATUS_IN_CONSULTATION = "in_consultation"
+    STATUS_COMPLETED = "completed"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_NO_SHOW = "no_show"
+    STATUS_CHOICES = [
+        (STATUS_SCHEDULED, "Scheduled"),
+        (STATUS_CHECKED_IN, "Checked In"),
+        (STATUS_IN_CONSULTATION, "In Consultation"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_CANCELLED, "Cancelled"),
+        (STATUS_NO_SHOW, "No Show"),
+    ]
+
+    PAYMENT_UNPAID = "unpaid"
+    PAYMENT_PAID = "paid"
+    PAYMENT_STATUS_CHOICES = [
+        (PAYMENT_UNPAID, "Unpaid"),
+        (PAYMENT_PAID, "Paid"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="clinic_appointments",
+        db_index=True,
+    )
+    doctor = models.ForeignKey(
+        ClinicDoctor,
+        on_delete=models.CASCADE,
+        related_name="appointments",
+    )
+    patient = models.ForeignKey(
+        ClinicPatient,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="appointments",
+    )
+    service = models.ForeignKey(
+        ClinicService,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="appointments",
+    )
+    patient_name = models.CharField(max_length=255)
+    patient_phone = models.CharField(max_length=50, blank=True, default="")
+    appointment_date = models.DateField(db_index=True)
+    appointment_time = models.TimeField(null=True, blank=True)
+    token_number = models.PositiveIntegerField(default=1)
+    visit_type = models.CharField(max_length=20, choices=VISIT_TYPE_CHOICES, default=VISIT_NEW)
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SRC_RECEPTION)
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default=STATUS_SCHEDULED, db_index=True)
+    fee = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    payment_status = models.CharField(max_length=16, choices=PAYMENT_STATUS_CHOICES, default=PAYMENT_UNPAID)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("appointment_date", "token_number", "id")
+        indexes = [
+            models.Index(fields=["company", "appointment_date", "status"], name="op_capt_comp_dt_st_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "doctor", "appointment_date", "token_number"],
+                name="unique_clinic_appt_token_per_doc_day",
+            )
+        ]
+
+    def __str__(self):
+        return f"Token #{self.token_number} — {self.patient_name} ({self.doctor.full_name})"
+
+
+class ClinicPrescription(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="clinic_prescriptions",
+        db_index=True,
+    )
+    rx_number = models.CharField(max_length=40)
+    patient = models.ForeignKey(
+        ClinicPatient,
+        on_delete=models.CASCADE,
+        related_name="prescriptions",
+    )
+    doctor = models.ForeignKey(
+        ClinicDoctor,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="prescriptions",
+    )
+    appointment = models.ForeignKey(
+        ClinicAppointment,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="prescriptions",
+    )
+    chief_complaint = models.TextField(blank=True, default="")
+    diagnosis = models.TextField(blank=True, default="")
+    vitals = models.JSONField(default=dict, blank=True)
+    medications = models.JSONField(default=list, blank=True)
+    advice = models.TextField(blank=True, default="")
+    follow_up_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "created_at"], name="op_crx_comp_dt_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "rx_number"],
+                name="unique_clinic_rx_num_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.rx_number} — {self.patient.full_name}"
+
+
+class ClinicInvoice(models.Model):
+    PAYMENT_UNPAID = "unpaid"
+    PAYMENT_PARTIAL = "partial"
+    PAYMENT_PAID = "paid"
+    PAYMENT_STATUS_CHOICES = [
+        (PAYMENT_UNPAID, "Unpaid"),
+        (PAYMENT_PARTIAL, "Partial"),
+        (PAYMENT_PAID, "Paid"),
+    ]
+
+    METHOD_CASH = "cash"
+    METHOD_CARD = "card"
+    METHOD_ONLINE = "online"
+    PAYMENT_METHOD_CHOICES = [
+        (METHOD_CASH, "Cash"),
+        (METHOD_CARD, "Card"),
+        (METHOD_ONLINE, "Online"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="clinic_invoices",
+        db_index=True,
+    )
+    invoice_number = models.CharField(max_length=40)
+    patient = models.ForeignKey(
+        ClinicPatient,
+        on_delete=models.CASCADE,
+        related_name="invoices",
+    )
+    appointment = models.ForeignKey(
+        ClinicAppointment,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="invoices",
+    )
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    discount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    payment_status = models.CharField(max_length=16, choices=PAYMENT_STATUS_CHOICES, default=PAYMENT_UNPAID, db_index=True)
+    payment_method = models.CharField(max_length=16, choices=PAYMENT_METHOD_CHOICES, default=METHOD_CASH)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "payment_status", "created_at"], name="op_cinv_comp_st_dt_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "invoice_number"],
+                name="unique_clinic_inv_num_per_company",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.invoice_number} — {self.patient.full_name} ({self.payment_status})"
+
+
+class ClinicInvoiceItem(models.Model):
+    invoice = models.ForeignKey(
+        ClinicInvoice,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    service = models.ForeignKey(
+        ClinicService,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="invoice_items",
+    )
+    description = models.CharField(max_length=255)
+    quantity = models.PositiveIntegerField(default=1)
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    line_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+
+    def __str__(self):
+        return f"{self.quantity}x {self.description} ({self.invoice.invoice_number})"

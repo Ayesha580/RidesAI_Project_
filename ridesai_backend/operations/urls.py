@@ -157,4 +157,5 @@ urlpatterns = [
     path("customers/lookup/", CustomerLookupAPIView.as_view(), name="customers-lookup"),
     path("hospital/", include("operations.hospital_urls")),
     path("pharmacy/", include("operations.pharmacy_urls")),
+    path("clinic/", include("operations.clinic_ops_urls")),
 ]

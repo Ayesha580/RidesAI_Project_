@@ -31,8 +31,10 @@ const ICONS = {
   departments: "🏥",
   appointments: "🩺",
   doctors: "👨‍⚕️",
+  services: "💉",
   patients: "👤",
   lab_tests: "🧪",
+  billing: "🧾",
 
   // ---- legacy ----
   staff_management: "👥",
@@ -71,8 +73,10 @@ const LABELS = {
   departments: "Departments & Wards",
   appointments: "Appointments",
   doctors: "Doctors Directory",
+  services: "Services & Procedures",
   patients: "Patients",
   lab_tests: "Lab Tests",
+  billing: "Billing & Invoices",
 
   // legacy
   staff_management: "Staff Management",

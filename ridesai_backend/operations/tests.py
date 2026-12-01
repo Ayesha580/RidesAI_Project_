@@ -10416,3 +10416,778 @@ class PharmacyModule5AndAITests(TestCase):
         self.assertEqual(rep_b["financial_summary"]["gross_revenue"], 0.0)
         self.assertEqual(rep_b["financial_summary"]["expiry_risk_value"], 0.0)
         self.assertEqual(len(rep_b["expiry_risk_report"]), 0)
+
+
+class ClinicModule1To2Tests(TestCase):
+    """
+    Clinic Vertical Phase 1:
+    - Doctors & Services CRUD
+    - Atomic sequential daily token_number per (company, doctor, appointment_date)
+    - Auto-creating ClinicPatient (CLN-XXXX) & normalized phone matching (03xx / +923xx)
+    - Fee auto-calculation & queue-summary live metrics
+    - Strict multi-tenant isolation on PostgreSQL 16
+    """
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.clinic_a = Company.objects.create(
+            name="CareFirst Test Clinic",
+            business_type="clinic",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.clinic_b = Company.objects.create(
+            name="Other Clinic Tenant",
+            business_type="clinic",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="clinic_p1_a",
+            email="clinic_p1_a@test.pk",
+            password="Password123!",
+            company=self.clinic_a,
+            role=User.ROLE_OWNER,
+        )
+        self.owner_b = User.objects.create_user(
+            username="clinic_p1_b",
+            email="clinic_p1_b@test.pk",
+            password="Password123!",
+            company=self.clinic_b,
+            role=User.ROLE_OWNER,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+    def test_doctors_services_crud_and_modules_nav(self):
+        from accounts.modules import owner_nav_for
+
+        nav_keys = [i["key"] for i in owner_nav_for("clinic")]
+        self.assertIn("appointments", nav_keys)
+        self.assertIn("doctors", nav_keys)
+        self.assertIn("services", nav_keys)
+        self.assertNotIn("departments", nav_keys)
+
+        # Create 2 doctors
+        d1 = self.client_a.post(
+            "/api/operations/clinic/doctors/",
+            {
+                "full_name": "Dr. Ayesha Kamran",
+                "specialization": "General Physician",
+                "qualification": "MBBS, FCPS",
+                "consultation_fee": 1500,
+                "follow_up_fee": 800,
+                "room_number": "Room 101",
+                "available_days": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+                "start_time": "09:00",
+                "end_time": "17:00",
+            },
+            format="json",
+        )
+        self.assertEqual(d1.status_code, 201)
+        doc1 = d1.json()
+        self.assertEqual(doc1["consultation_fee"], 1500.0)
+
+        # Patch doctor
+        p1 = self.client_a.patch(
+            f"/api/operations/clinic/doctors/{doc1['id']}/",
+            {"room_number": "Room 105"},
+            format="json",
+        )
+        self.assertEqual(p1.status_code, 200)
+        self.assertEqual(p1.json()["room_number"], "Room 105")
+
+        # Create service
+        s1 = self.client_a.post(
+            "/api/operations/clinic/services/",
+            {"name": "ECG (12-Lead)", "category": "diagnostic", "price": 1200, "duration_minutes": 15},
+            format="json",
+        )
+        self.assertEqual(s1.status_code, 201)
+        srv1 = s1.json()
+
+        # Tenant B isolation on doctors & services
+        self.assertEqual(self.client_b.get("/api/operations/clinic/doctors/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/clinic/services/").json()["count"], 0)
+        self.assertEqual(self.client_b.get(f"/api/operations/clinic/doctors/{doc1['id']}/").status_code, 404)
+        self.assertEqual(self.client_b.get(f"/api/operations/clinic/services/{srv1['id']}/").status_code, 404)
+
+    def test_atomic_tokens_auto_patient_queue_summary_and_isolation(self):
+        from operations.models import ClinicPatient
+
+        doc_a1 = self.client_a.post(
+            "/api/operations/clinic/doctors/",
+            {
+                "full_name": "Dr. Sana Tariq",
+                "specialization": "Gynecologist",
+                "consultation_fee": 2500,
+                "follow_up_fee": 1200,
+                "room_number": "Room 102",
+            },
+            format="json",
+        ).json()
+        doc_a2 = self.client_a.post(
+            "/api/operations/clinic/doctors/",
+            {
+                "full_name": "Dr. Bilal Mahmood",
+                "specialization": "Pediatrician",
+                "consultation_fee": 2000,
+                "follow_up_fee": 1000,
+                "room_number": "Room 103",
+            },
+            format="json",
+        ).json()
+        srv = self.client_a.post(
+            "/api/operations/clinic/services/",
+            {"name": "Nebulization", "category": "procedure", "price": 500, "duration_minutes": 15},
+            format="json",
+        ).json()
+
+        today_str = self.today.isoformat()
+        tomorrow_str = (self.today + timedelta(days=1)).isoformat()
+
+        # 1. Book Appt #1 for doc_a1 today with 0300... -> Token #1, creates CLN-1001, fee=2500
+        a1 = self.client_a.post(
+            "/api/operations/clinic/appointments/",
+            {
+                "doctor_id": doc_a1["id"],
+                "patient_name": "Fatima Zahra",
+                "patient_phone": "03001234567",
+                "appointment_date": today_str,
+                "visit_type": "new",
+                "status": "in_consultation",
+                "payment_status": "paid",
+            },
+            format="json",
+        )
+        self.assertEqual(a1.status_code, 201)
+        d1 = a1.json()
+        self.assertEqual(d1["token_number"], 1)
+        self.assertEqual(d1["fee"], 2500.0)
+        self.assertTrue(d1["patient_code"].startswith("CLN-"))
+
+        # 2. Book Appt #2 for doc_a1 today with +92300... -> Token #2, links SAME ClinicPatient, follow_up fee=1200
+        a2 = self.client_a.post(
+            "/api/operations/clinic/appointments/",
+            {
+                "doctor_id": doc_a1["id"],
+                "patient_name": "Fatima Zahra",
+                "patient_phone": "+923001234567",
+                "appointment_date": today_str,
+                "visit_type": "follow_up",
+                "status": "checked_in",
+            },
+            format="json",
+        )
+        self.assertEqual(a2.status_code, 201)
+        d2 = a2.json()
+        self.assertEqual(d2["token_number"], 2)
+        self.assertEqual(d2["fee"], 1200.0)
+        self.assertEqual(d2["patient_id"], d1["patient_id"])
+        self.assertEqual(ClinicPatient.objects.filter(company=self.clinic_a).count(), 1)
+
+        # 3. Book Appt for doc_a2 today with service -> independent Token #1, service price=500
+        a3 = self.client_a.post(
+            "/api/operations/clinic/appointments/",
+            {
+                "doctor_id": doc_a2["id"],
+                "service_id": srv["id"],
+                "patient_name": "Ayan Raza",
+                "patient_phone": "+923214445566",
+                "appointment_date": today_str,
+                "visit_type": "procedure",
+            },
+            format="json",
+        )
+        self.assertEqual(a3.status_code, 201)
+        self.assertEqual(a3.json()["token_number"], 1)
+        self.assertEqual(a3.json()["fee"], 500.0)
+
+        # 4. Book Appt for doc_a1 TOMORROW -> Token resets to #1
+        a4 = self.client_a.post(
+            "/api/operations/clinic/appointments/",
+            {
+                "doctor_id": doc_a1["id"],
+                "patient_name": "Next Day Patient",
+                "patient_phone": "+923337778899",
+                "appointment_date": tomorrow_str,
+            },
+            format="json",
+        )
+        self.assertEqual(a4.status_code, 201)
+        self.assertEqual(a4.json()["token_number"], 1)
+
+        # 5. Live queue-summary check
+        q = self.client_a.get(f"/api/operations/clinic/queue-summary/?date={today_str}").json()
+        self.assertEqual(q["kpis"]["in_consultation"], 1)
+        self.assertEqual(q["kpis"]["checked_in"], 1)
+        self.assertEqual(q["kpis"]["total_scheduled"], 1)
+        self.assertEqual(q["kpis"]["today_revenue"], 4200.0)  # 2500 + 1200 + 500
+        self.assertEqual(q["kpis"]["paid_revenue"], 2500.0)
+
+        doc1_q = next(item for item in q["doctors_queue"] if item["doctor_id"] == doc_a1["id"])
+        self.assertEqual(doc1_q["now_serving"]["token_number"], 1)
+        self.assertEqual(doc1_q["next_token"]["token_number"], 2)
+        self.assertEqual(doc1_q["waiting_count"], 1)
+
+        # 6. Multi-tenant isolation: Clinic B cannot see appointments or queue
+        self.assertEqual(self.client_b.get("/api/operations/clinic/appointments/").json()["count"], 0)
+        self.assertEqual(self.client_b.get(f"/api/operations/clinic/appointments/{d1['id']}/").status_code, 404)
+        self.assertEqual(len(self.client_b.get(f"/api/operations/clinic/queue-summary/?date={today_str}").json()["doctors_queue"]), 0)
+
+
+class ClinicModule3To4Tests(TestCase):
+    """
+    Clinic Vertical Phase 2:
+    - Patient 360 EMR (appointments, prescriptions, invoices, total_billed, pending_balance)
+    - ClinicPrescription creation (atomic CRX-XXXX, C / F temperature units, appointment prefill)
+    - ClinicInvoice atomic creation + automatic ClinicAppointment payment_status sync
+    - Strict multi-tenant isolation on PostgreSQL 16
+    """
+
+    def setUp(self):
+        from operations.models import ClinicDoctor, ClinicService
+
+        self.today = timezone.localdate()
+        self.clinic_a = Company.objects.create(
+            name="CareFirst Phase2 Clinic",
+            business_type="clinic",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.clinic_b = Company.objects.create(
+            name="Isolated Clinic B",
+            business_type="clinic",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="clinic_p2_a",
+            email="clinic_p2_a@test.pk",
+            password="Password123!",
+            company=self.clinic_a,
+            role=User.ROLE_OWNER,
+        )
+        self.owner_b = User.objects.create_user(
+            username="clinic_p2_b",
+            email="clinic_p2_b@test.pk",
+            password="Password123!",
+            company=self.clinic_b,
+            role=User.ROLE_OWNER,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+        self.doc = ClinicDoctor.objects.create(
+            company=self.clinic_a,
+            full_name="Dr. Ayesha Kamran",
+            specialization="General Physician",
+            consultation_fee=Decimal("1500.00"),
+            follow_up_fee=Decimal("800.00"),
+            room_number="Room 101",
+        )
+        self.srv = ClinicService.objects.create(
+            company=self.clinic_a,
+            name="ECG (12-Lead)",
+            category="diagnostic",
+            price=Decimal("1200.00"),
+        )
+
+    def test_patient_360_prescriptions_cf_billing_sync_and_isolation(self):
+        # 1. Book appointment -> auto-creates ClinicPatient (unpaid initially)
+        appt_res = self.client_a.post(
+            "/api/operations/clinic/appointments/",
+            {
+                "doctor_id": self.doc.id,
+                "patient_name": "Hamza Ali",
+                "patient_phone": "+923001112233",
+                "appointment_date": self.today.isoformat(),
+                "visit_type": "new",
+                "payment_status": "unpaid",
+            },
+            format="json",
+        )
+        self.assertEqual(appt_res.status_code, 201)
+        appt = appt_res.json()
+        pat_id = appt["patient_id"]
+
+        # 2. Write Rx #1 in Fahrenheit inheriting patient & doctor from appointment_id
+        rx1_res = self.client_a.post(
+            "/api/operations/clinic/prescriptions/",
+            {
+                "appointment_id": appt["id"],
+                "chief_complaint": "Headache",
+                "diagnosis": "Hypertension",
+                "vitals": {"bp": "140/90", "pulse": "78", "temp": "98.6", "temp_unit": "F", "spo2": "98"},
+                "medications": [{"name": "Panadol 500mg", "dosage": "500mg", "frequency": "1+0+1", "duration": "3 days"}],
+            },
+            format="json",
+        )
+        self.assertEqual(rx1_res.status_code, 201)
+        rx1 = rx1_res.json()
+        self.assertTrue(rx1["rx_number"].startswith("CRX-"))
+        self.assertEqual(rx1["patient_id"], pat_id)
+        self.assertEqual(rx1["doctor_id"], self.doc.id)
+        self.assertEqual(rx1["vitals"]["temp"], "98.6")
+        self.assertEqual(rx1["vitals"]["temp_unit"], "F")
+
+        # 3. Write Rx #2 in Celsius
+        rx2_res = self.client_a.post(
+            "/api/operations/clinic/prescriptions/",
+            {
+                "patient_id": pat_id,
+                "doctor_id": self.doc.id,
+                "diagnosis": "Mild Fever",
+                "vitals": {"temp": "38.2", "temp_unit": "C"},
+                "medications": [{"name": "Calpol", "dosage": "10ml", "frequency": "TDS", "duration": "5 days"}],
+            },
+            format="json",
+        )
+        self.assertEqual(rx2_res.status_code, 201)
+        self.assertEqual(rx2_res.json()["vitals"]["temp_unit"], "C")
+
+        # 4. Create Partial Invoice (1500 consult + 1200 ECG - 200 disc = 2500 total, 1000 paid)
+        inv1_res = self.client_a.post(
+            "/api/operations/clinic/invoices/",
+            {
+                "patient_id": pat_id,
+                "appointment_id": appt["id"],
+                "discount": 200,
+                "payment_status": "partial",
+                "amount_paid": 1000,
+                "payment_method": "cash",
+                "items": [
+                    {"description": "General Consultation", "quantity": 1, "unit_price": 1500},
+                    {"service_id": self.srv.id, "quantity": 1},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(inv1_res.status_code, 201)
+        inv1 = inv1_res.json()
+        self.assertTrue(inv1["invoice_number"].startswith("CINV-"))
+        self.assertEqual(inv1["subtotal"], 2700.0)
+        self.assertEqual(inv1["total_amount"], 2500.0)
+        self.assertEqual(inv1["payment_status"], "partial")
+        self.assertEqual(inv1["balance_due"], 1500.0)
+
+        # Appointment is still unpaid until invoice reaches paid
+        self.assertEqual(
+            self.client_a.get(f"/api/operations/clinic/appointments/{appt['id']}/").json()["payment_status"],
+            "unpaid",
+        )
+
+        # 5. Patch Invoice to Mark Paid -> syncs ClinicAppointment.payment_status = "paid"!
+        patch_inv = self.client_a.patch(
+            f"/api/operations/clinic/invoices/{inv1['id']}/",
+            {"payment_status": "paid"},
+            format="json",
+        )
+        self.assertEqual(patch_inv.status_code, 200)
+        self.assertEqual(patch_inv.json()["amount_paid"], 2500.0)
+        self.assertEqual(patch_inv.json()["balance_due"], 0.0)
+        self.assertEqual(
+            self.client_a.get(f"/api/operations/clinic/appointments/{appt['id']}/").json()["payment_status"],
+            "paid",
+        )
+
+        # 6. Patient 360 aggregates appointments, prescriptions, invoices & totals
+        p360 = self.client_a.get(f"/api/operations/clinic/patients/{pat_id}/").json()
+        self.assertEqual(len(p360["appointments"]), 1)
+        self.assertEqual(len(p360["prescriptions"]), 2)
+        self.assertEqual(len(p360["invoices"]), 1)
+        self.assertEqual(p360["total_billed"], 2500.0)
+        self.assertEqual(p360["pending_balance"], 0.0)
+
+        # 7. Strict multi-tenant isolation
+        self.assertEqual(self.client_b.get("/api/operations/clinic/patients/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/clinic/prescriptions/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/clinic/invoices/").json()["count"], 0)
+        self.assertEqual(self.client_b.get(f"/api/operations/clinic/patients/{pat_id}/").status_code, 404)
+        self.assertEqual(self.client_b.get(f"/api/operations/clinic/prescriptions/{rx1['id']}/").status_code, 404)
+        self.assertEqual(self.client_b.get(f"/api/operations/clinic/invoices/{inv1['id']}/").status_code, 404)
+
+
+class ClinicModule5AndAITests(TestCase):
+    """
+    Clinic Vertical Phase 3:
+    - GET /api/operations/clinic/dashboard-ledger/ daily totals, duplicate-free ledger, doctor floor & isolation
+    - GET /api/operations/clinic/reports/ financial summary, doctor performance, service breakdown & isolation
+    - Clinic AI Agent tools (list_clinic_doctors_and_services, book_clinic_appointment with identity guard,
+      and check_clinic_appointment_status)
+    """
+
+    def setUp(self):
+        from operations.models import ClinicDoctor, ClinicService
+
+        self.today = timezone.localdate()
+        self.clinic_a = Company.objects.create(
+            name="CareFirst Phase3 Clinic",
+            business_type="clinic",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.clinic_b = Company.objects.create(
+            name="Other Clinic Phase3",
+            business_type="clinic",
+            status=Company.STATUS_ACTIVE,
+            is_approved=True,
+            is_manual_override=True,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="clinic_p3_a",
+            email="clinic_p3_a@test.pk",
+            password="Password123!",
+            company=self.clinic_a,
+            role=User.ROLE_OWNER,
+        )
+        self.owner_b = User.objects.create_user(
+            username="clinic_p3_b",
+            email="clinic_p3_b@test.pk",
+            password="Password123!",
+            company=self.clinic_b,
+            role=User.ROLE_OWNER,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+        self.doc1 = ClinicDoctor.objects.create(
+            company=self.clinic_a,
+            full_name="Dr. Ayesha Kamran",
+            specialization="General Physician",
+            qualification="MBBS, FCPS",
+            consultation_fee=Decimal("1500.00"),
+            follow_up_fee=Decimal("800.00"),
+            room_number="Room 101",
+            available_days=["Mon", "Tue", "Wed", "Thu", "Fri"],
+        )
+        self.doc2 = ClinicDoctor.objects.create(
+            company=self.clinic_a,
+            full_name="Dr. Sana Tariq",
+            specialization="Gynecologist",
+            consultation_fee=Decimal("2500.00"),
+            follow_up_fee=Decimal("1200.00"),
+            room_number="Room 102",
+        )
+        self.srv_ecg = ClinicService.objects.create(
+            company=self.clinic_a,
+            name="ECG (12-Lead)",
+            category="diagnostic",
+            price=Decimal("1200.00"),
+            duration_minutes=15,
+        )
+
+    def test_dashboard_ledger_reports_and_isolation(self):
+        today_str = self.today.isoformat()
+
+        # Appt 1: Dr. Ayesha, invoiced & paid via card (1500 + 1200 = 2700)
+        a1 = self.client_a.post(
+            "/api/operations/clinic/appointments/",
+            {
+                "doctor_id": self.doc1.id,
+                "patient_name": "Bilal Ahmed",
+                "patient_phone": "+923001112233",
+                "appointment_date": today_str,
+                "visit_type": "new",
+                "status": "completed",
+                "source": "reception",
+            },
+            format="json",
+        ).json()
+        self.client_a.post(
+            "/api/operations/clinic/invoices/",
+            {
+                "patient_id": a1["patient_id"],
+                "appointment_id": a1["id"],
+                "payment_status": "paid",
+                "payment_method": "card",
+                "items": [
+                    {"description": "General Consultation", "quantity": 1, "unit_price": 1500},
+                    {"service_id": self.srv_ecg.id, "quantity": 1},
+                ],
+            },
+            format="json",
+        )
+
+        # Appt 2: Dr. Sana, uninvoiced, unpaid, currently in_consultation (fee 2500)
+        self.client_a.post(
+            "/api/operations/clinic/appointments/",
+            {
+                "doctor_id": self.doc2.id,
+                "patient_name": "Zara Sheikh",
+                "patient_phone": "+923214445566",
+                "appointment_date": today_str,
+                "visit_type": "new",
+                "status": "in_consultation",
+                "source": "whatsapp",
+            },
+            format="json",
+        )
+
+        # 1. Dashboard Ledger
+        led = self.client_a.get(f"/api/operations/clinic/dashboard-ledger/?date={today_str}").json()
+        ts = led["today_summary"]
+        self.assertEqual(ts["total_appointments"], 2)
+        self.assertEqual(ts["in_consultation_count"], 1)
+        self.assertEqual(ts["completed_count"], 1)
+        # No double counting: 2700 (Appt 1 invoice) + 2500 (Appt 2 fee) = 5200
+        self.assertEqual(ts["total_billed_today"], 5200.0)
+        self.assertEqual(ts["total_collected_today"], 2700.0)
+        self.assertEqual(ts["total_pending_today"], 2500.0)
+        self.assertEqual(ts["collection_by_method"]["card"], 2700.0)
+        self.assertEqual(len(led["daily_ledger"]), 2)
+        self.assertEqual(led["ledger_totals"]["total_billed"], 5200.0)
+        self.assertEqual(led["ledger_totals"]["total_collected"], 2700.0)
+        self.assertEqual(led["ledger_totals"]["total_balance_due"], 2500.0)
+
+        doc2_floor = next(d for d in led["doctor_floor"] if d["doctor_id"] == self.doc2.id)
+        self.assertEqual(doc2_floor["now_serving_token"], 1)
+        self.assertEqual(doc2_floor["today_revenue"], 2500.0)
+
+        # 2. Historical Reports
+        rep = self.client_a.get("/api/operations/clinic/reports/?period=30d").json()
+        fin = rep["financial_summary"]
+        self.assertEqual(fin["gross_billed"], 5200.0)
+        self.assertEqual(fin["total_collected"], 2700.0)
+        self.assertEqual(fin["pending_dues"], 2500.0)
+        self.assertEqual(fin["collection_rate_pct"], 51.9)
+        self.assertEqual(fin["total_visits"], 2)
+        self.assertEqual(fin["completed_visits"], 1)
+        self.assertEqual(rep["booking_sources"]["reception"], 1)
+        self.assertEqual(rep["booking_sources"]["whatsapp"], 1)
+        self.assertEqual(len(rep["doctor_performance"]), 2)
+        self.assertGreaterEqual(len(rep["service_breakdown"]), 1)
+
+        # 3. Multi-tenant isolation
+        led_b = self.client_b.get(f"/api/operations/clinic/dashboard-ledger/?date={today_str}").json()
+        self.assertEqual(led_b["today_summary"]["total_appointments"], 0)
+        self.assertEqual(led_b["ledger_totals"]["total_billed"], 0.0)
+        rep_b = self.client_b.get("/api/operations/clinic/reports/?period=30d").json()
+        self.assertEqual(rep_b["financial_summary"]["gross_billed"], 0.0)
+
+    def test_clinic_ai_agent_tools_and_identity_guardrails(self):
+        from operations.whatsapp_agent import (
+            TOOL_BOOK_CLINIC_APPOINTMENT,
+            TOOL_CHECK_CLINIC_APPOINTMENT_STATUS,
+            TOOL_LIST_CLINIC_DOCTORS_AND_SERVICES,
+            book_clinic_appointment,
+            check_clinic_appointment_status,
+            get_category_agent_config,
+            list_clinic_doctors_and_services,
+        )
+
+        # 1. Agent config includes all 3 dedicated Clinic tools
+        cfg = get_category_agent_config("clinic")
+        tool_names = [t["function"]["name"] for t in cfg["tools"]]
+        self.assertIn(TOOL_LIST_CLINIC_DOCTORS_AND_SERVICES["function"]["name"], tool_names)
+        self.assertIn(TOOL_BOOK_CLINIC_APPOINTMENT["function"]["name"], tool_names)
+        self.assertIn(TOOL_CHECK_CLINIC_APPOINTMENT_STATUS["function"]["name"], tool_names)
+
+        # 2. List doctors & services scoped to clinic_a
+        info = list_clinic_doctors_and_services(self.clinic_a, query="Ayesha")
+        self.assertTrue(info["success"])
+        self.assertEqual(len(info["doctors"]), 1)
+        self.assertEqual(info["doctors"][0]["full_name"], "Dr. Ayesha Kamran")
+
+        # 3. Placeholder/missing patient name MUST be rejected
+        for bad_name in ("", "Guest", "Patient", "WhatsApp User"):
+            bad = book_clinic_appointment(
+                company=self.clinic_a,
+                doctor_name_or_id="Dr. Ayesha Kamran",
+                appointment_date="today",
+                patient_name=bad_name,
+                patient_phone="+923001234567",
+            )
+            self.assertFalse(bad["success"])
+            self.assertTrue(bad.get("needs_patient_name"))
+
+        # 4. Valid AI booking creates ClinicPatient & sequential Token #1 with source='web_agent'
+        ok = book_clinic_appointment(
+            company=self.clinic_a,
+            doctor_name_or_id="Dr. Ayesha Kamran",
+            appointment_date=self.today.isoformat(),
+            patient_name="Sadia Iqbal",
+            patient_phone="+923009876543",
+            visit_type="new",
+            source="web_agent",
+        )
+        self.assertTrue(ok["success"])
+        self.assertEqual(ok["token_number"], 1)
+        self.assertEqual(ok["fee"], 1500)
+        self.assertTrue(ok["patient_code"].startswith("CLN-"))
+        self.assertEqual(ok["source"], "web_agent")
+
+        # 5. Check status finds Sadia's appointment in clinic_a, NOT in clinic_b
+        st = check_clinic_appointment_status(self.clinic_a, patient_phone="03009876543")
+        self.assertTrue(st["found"])
+        self.assertEqual(st["appointments"][0]["token_number"], 1)
+        self.assertEqual(st["appointments"][0]["doctor_name"], "Dr. Ayesha Kamran")
+
+        st_other = check_clinic_appointment_status(self.clinic_b, patient_phone="03009876543")
+        self.assertFalse(st_other["found"])
+
+    def test_deterministic_slots_out_of_hours_double_booking_and_family_emr(self):
+        from datetime import time as dt_time
+        from operations.models import ClinicDoctor, ClinicPatient
+        from operations.whatsapp_agent import (
+            TOOL_CHECK_CLINIC_SLOT_AVAILABILITY,
+            book_clinic_appointment,
+            check_clinic_slot_availability,
+            get_category_agent_config,
+        )
+
+        # Verify check_clinic_slot_availability is registered in clinic AI profile
+        cfg = get_category_agent_config("clinic")
+        self.assertIn(
+            TOOL_CHECK_CLINIC_SLOT_AVAILABILITY["function"]["name"],
+            [t["function"]["name"] for t in cfg["tools"]],
+        )
+
+        # Create Dr. Bilal Mahmood (09:30-16:30, 15m slots, Mon-Sat)
+        dr_bilal = ClinicDoctor.objects.create(
+            company=self.clinic_a,
+            full_name="Dr. Bilal Mahmood",
+            specialization="Pediatrician",
+            consultation_fee=Decimal("2000.00"),
+            follow_up_fee=Decimal("1000.00"),
+            room_number="Room 103",
+            available_days=["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+            start_time=dt_time(9, 30),
+            end_time=dt_time(16, 30),
+            slot_duration_minutes=15,
+        )
+
+        # Guaranteed working date (Mon-Sat) & Sunday off-day
+        work_date = self.today if self.today.weekday() < 6 else (self.today + timedelta(days=1))
+        sunday_date = work_date + timedelta(days=(6 - work_date.weekday()))
+
+        # 1. GET /doctors/<id>/slots/ checks start/end/slot bounds
+        slot_res = self.client_a.get(
+            f"/api/operations/clinic/doctors/{dr_bilal.id}/slots/?date={work_date.isoformat()}"
+        )
+        self.assertEqual(slot_res.status_code, 200)
+        slot_data = slot_res.json()
+        self.assertTrue(slot_data["is_working_day"])
+        self.assertEqual(slot_data["working_hours"], "09:30 AM - 04:30 PM")
+        self.assertEqual(slot_data["slots"][0]["time"], "09:30")
+        self.assertEqual(slot_data["slots"][-1]["time"], "16:15")
+        all_times = [s["time"] for s in slot_data["slots"]]
+        self.assertNotIn("16:30", all_times)
+        self.assertNotIn("17:00", all_times)
+
+        # 2. Requesting 17:00 is rejected by BOTH check_clinic_slot_availability and book_clinic_appointment
+        chk_1700 = check_clinic_slot_availability(
+            company=self.clinic_a,
+            doctor_name_or_id="Dr. Bilal Mahmood",
+            appointment_date=work_date.isoformat(),
+            requested_time="17:00",
+        )
+        self.assertTrue(chk_1700["success"])
+        self.assertFalse(chk_1700["requested_time_available"])
+        self.assertIn("09:30 AM - 04:30 PM", chk_1700["reason"])
+        self.assertTrue(len(chk_1700["nearest_available_slots"]) >= 1)
+        self.assertIn("04:15 PM", chk_1700["nearest_available_slots"])
+
+        bad_book = book_clinic_appointment(
+            company=self.clinic_a,
+            doctor_name_or_id="Dr. Bilal Mahmood",
+            appointment_date=work_date.isoformat(),
+            patient_name="Rubaisha Muneer",
+            patient_phone="+923001112233",
+            appointment_time="17:00",
+        )
+        self.assertFalse(bad_book["success"])
+        self.assertEqual(bad_book["code"], "outside_hours")
+        self.assertIn("04:15 PM", bad_book["suggested_slots"])
+
+        # 3. Book Rubaisha Muneer at 12:00 PM -> succeeds (Token #1)
+        b1 = book_clinic_appointment(
+            company=self.clinic_a,
+            doctor_name_or_id="Dr. Bilal Mahmood",
+            appointment_date=work_date.isoformat(),
+            patient_name="Rubaisha Muneer",
+            patient_phone="+923001112233",
+            appointment_time="12:00",
+        )
+        self.assertTrue(b1["success"])
+        self.assertEqual(b1["token_number"], 1)
+        self.assertEqual(b1["appointment_time"], "12:00 PM")
+
+        # 4. Double-booking 12:00 PM for second family member on SAME phone -> rejected, suggests 12:15 PM
+        chk_1200 = check_clinic_slot_availability(
+            company=self.clinic_a,
+            doctor_name_or_id="Dr. Bilal Mahmood",
+            appointment_date=work_date.isoformat(),
+            requested_time="12:00 PM",
+        )
+        self.assertFalse(chk_1200["requested_time_available"])
+        self.assertIn("already booked", chk_1200["reason"])
+        self.assertIn("12:15 PM", chk_1200["nearest_available_slots"])
+
+        dup_book = book_clinic_appointment(
+            company=self.clinic_a,
+            doctor_name_or_id="Dr. Bilal Mahmood",
+            appointment_date=work_date.isoformat(),
+            patient_name="Manahil Munir",
+            patient_phone="+923001112233",
+            appointment_time="12:00",
+        )
+        self.assertFalse(dup_book["success"])
+        self.assertEqual(dup_book["code"], "slot_booked")
+        self.assertIn("12:15 PM", dup_book["suggested_slots"])
+
+        # 5. Book Manahil Munir at 12:15 PM on SAME phone -> succeeds & creates SEPARATE ClinicPatient + CLN code
+        b2 = book_clinic_appointment(
+            company=self.clinic_a,
+            doctor_name_or_id="Dr. Bilal Mahmood",
+            appointment_date=work_date.isoformat(),
+            patient_name="Manahil Munir",
+            patient_phone="+923001112233",
+            appointment_time="12:15",
+        )
+        self.assertTrue(b2["success"])
+        self.assertEqual(b2["token_number"], 2)
+        self.assertNotEqual(b1["patient_id"], b2["patient_id"])
+        self.assertNotEqual(b1["patient_code"], b2["patient_code"])
+        self.assertEqual(ClinicPatient.objects.filter(company=self.clinic_a).count(), 2)
+
+        # 6. Verify live slots endpoint reflects 12:00 & 12:15 booked
+        slot_after = self.client_a.get(
+            f"/api/operations/clinic/doctors/{dr_bilal.id}/slots/?date={work_date.isoformat()}"
+        ).json()
+        self.assertEqual(len(slot_after["booked_slots"]), 2)
+        self.assertEqual([s["time"] for s in slot_after["booked_slots"]], ["12:00", "12:15"])
+
+        # 7. Off-day (Sunday) returns is_working_day=False + next_working_date and rejects booking
+        sun_slots = self.client_a.get(
+            f"/api/operations/clinic/doctors/{dr_bilal.id}/slots/?date={sunday_date.isoformat()}"
+        ).json()
+        self.assertFalse(sun_slots["is_working_day"])
+        self.assertEqual(sun_slots["next_working_date"], (sunday_date + timedelta(days=1)).isoformat())
+        sun_book = book_clinic_appointment(
+            company=self.clinic_a,
+            doctor_name_or_id="Dr. Bilal Mahmood",
+            appointment_date=sunday_date.isoformat(),
+            patient_name="M. Ashail Muneer",
+            patient_phone="+923001112233",
+            appointment_time="10:00",
+        )
+        self.assertFalse(sun_book["success"])
+        self.assertEqual(sun_book["code"], "off_day")

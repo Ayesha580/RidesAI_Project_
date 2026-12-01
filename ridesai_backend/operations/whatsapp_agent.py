@@ -575,6 +575,127 @@ TOOL_CHECK_PHARMACY_ORDER_STATUS = {
     },
 }
 
+TOOL_LIST_CLINIC_DOCTORS_AND_SERVICES = {
+    "type": "function",
+    "function": {
+        "name": "list_clinic_doctors_and_services",
+        "description": (
+            "Lists active clinic doctors (specialization, qualifications, available days, timings, room number, "
+            "consultation & follow-up fees in Rs.) and clinic services/procedures with Rs. prices."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Optional doctor name, specialization, or service keyword (e.g. 'Gynecologist', 'ECG').",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
+TOOL_CHECK_CLINIC_SLOT_AVAILABILITY = {
+    "type": "function",
+    "function": {
+        "name": "check_clinic_slot_availability",
+        "description": (
+            "Checks deterministic slot availability for a clinic doctor on a given date and optional requested time. "
+            "MANDATORY: ALWAYS call this BEFORE telling a patient a doctor is free or confirming a time slot."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "doctor_name_or_id": {
+                    "type": "string",
+                    "description": "Doctor's name, specialization, or numeric doctor ID.",
+                },
+                "appointment_date": {
+                    "type": "string",
+                    "description": "Date to check ('YYYY-MM-DD', 'today', or 'tomorrow').",
+                },
+                "requested_time": {
+                    "type": "string",
+                    "description": "Optional specific requested time (e.g. '12:00 PM', '17:00', '4:15 PM').",
+                },
+            },
+            "required": ["doctor_name_or_id", "appointment_date"],
+        },
+    },
+}
+
+TOOL_BOOK_CLINIC_APPOINTMENT = {
+    "type": "function",
+    "function": {
+        "name": "book_clinic_appointment",
+        "description": (
+            "Books a confirmed outpatient clinic appointment and issues a sequential daily token number. "
+            "STRICT RULE: NEVER call this until the user has explicitly provided the PATIENT'S FULL NAME in the conversation "
+            "(NEVER substitute WhatsApp profile name, 'Guest', 'Patient', or 'WhatsApp User') and confirmed their contact phone number."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "doctor_name_or_id": {
+                    "type": "string",
+                    "description": "Doctor's name, specialization, or numeric doctor ID.",
+                },
+                "appointment_date": {
+                    "type": "string",
+                    "description": "Appointment date ('YYYY-MM-DD', 'today', or 'tomorrow').",
+                },
+                "patient_name": {
+                    "type": "string",
+                    "description": "Explicit full name of the patient.",
+                },
+                "patient_phone": {
+                    "type": "string",
+                    "description": "Confirmed contact phone number of the patient.",
+                },
+                "visit_type": {
+                    "type": "string",
+                    "enum": ["new", "follow_up", "procedure"],
+                    "description": "Visit type: 'new' (default), 'follow_up', or 'procedure'.",
+                },
+                "appointment_time": {
+                    "type": "string",
+                    "description": "Optional preferred time (e.g. '11:30 AM' or '14:00').",
+                },
+                "service_name": {
+                    "type": "string",
+                    "description": "Optional specific clinic service/procedure name (e.g. 'Nebulization', 'ECG').",
+                },
+            },
+            "required": ["doctor_name_or_id", "patient_name", "patient_phone"],
+        },
+    },
+}
+
+TOOL_CHECK_CLINIC_APPOINTMENT_STATUS = {
+    "type": "function",
+    "function": {
+        "name": "check_clinic_appointment_status",
+        "description": (
+            "Checks a patient's clinic appointment token numbers, doctor, room, and queue status by phone number."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "patient_phone": {
+                    "type": "string",
+                    "description": "Patient's contact phone number.",
+                },
+                "appointment_date": {
+                    "type": "string",
+                    "description": "Optional appointment date filter ('YYYY-MM-DD' or 'today').",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
 AGENT_TOOLS = [
     TOOL_GET_CATALOG_ITEMS,
     TOOL_GET_UPSELL_SUGGESTIONS,
@@ -676,16 +797,34 @@ CATEGORY_AGENT_PROFILES = {
         "role_desc": "clinic appointment desk and patient support assistant",
         "catalog_header": "CLINICAL SERVICES & SPECIALTIES",
         "instructions": (
-            "- Primary duty is providing information regarding clinic hours, active doctors, consultation timings, "
-            "consultation fees in Rs., and booking patient appointments.\n"
-            "- DOCTOR INQUIRIES: Call `get_clinic_doctors` to view current doctors, qualifications, fees, and available days/hours.\n"
-            "- APPOINTMENT BOOKING: Before calling `book_appointment`, collect the patient's name, preferred doctor or specialty, "
-            "preferred date and time, and brief reason for consultation. Once confirmed with the patient, call `book_appointment`.\n"
-            "- MEDICAL GUARDRAIL: You are an administrative assistant, NOT a doctor. STRICTLY NEVER diagnose symptoms, prescribe medicines, "
-            "or offer medical treatment advice. Always advise consulting a qualified doctor or visiting the emergency room for urgent symptoms.\n"
+            "- Primary duty is helping patients view clinic doctors, schedules, consultation & procedure fees in Rs., "
+            "checking real-time slot availability, booking outpatient appointments, and checking live token status.\n"
+            "- DOCTORS & SERVICES: Always call `list_clinic_doctors_and_services` (or `get_clinic_doctors` for legacy clinics) "
+            "to share active doctors, specializations, available days, timings, room numbers, and fees in Rs.\n"
+            "- STRICT SLOT VERIFICATION RULE (MANDATORY): NEVER claim a doctor is free at a requested time or promise a slot "
+            "without calling `check_clinic_slot_availability` first. If `requested_time_available` is False, clearly explain "
+            "the exact reason (outside doctor hours, off day, or already booked) and offer the returned `nearest_available_slots`.\n"
+            "- STRICT PATIENT IDENTITY RULE: NEVER call `book_clinic_appointment` until the user has explicitly provided "
+            "the PATIENT'S FULL NAME in the conversation (NEVER substitute the WhatsApp profile name, 'Guest', 'Patient', "
+            "or 'WhatsApp User') and confirmed their contact phone number.\n"
+            "- FAMILY BOOKINGS: You may book multiple family members from the same WhatsApp number, provided EACH person has "
+            "their explicit full name and their OWN distinct available time slot (e.g. 12:00 PM for patient 1, 12:15 PM for patient 2).\n"
+            "- APPOINTMENT STATUS: Call `check_clinic_appointment_status` whenever a patient asks for their token or visit status.\n"
+            "- MEDICAL SAFETY GUARDRAIL: You are a clinic reception assistant, NOT a doctor. STRICTLY NEVER diagnose conditions, "
+            "prescribe medicines, or offer medical treatment advice. Advise consulting a qualified physician or visiting emergency care for urgent symptoms.\n"
             "- Do NOT attempt to place food or takeaway delivery orders via `create_order`."
         ),
-        "tools": [TOOL_GET_CLINIC_DOCTORS, TOOL_BOOK_APPOINTMENT, TOOL_GET_CATALOG_ITEMS, TOOL_CHECK_ORDER_STATUS, TOOL_LOG_UNANSWERED_QUESTION],
+        "tools": [
+            TOOL_LIST_CLINIC_DOCTORS_AND_SERVICES,
+            TOOL_CHECK_CLINIC_SLOT_AVAILABILITY,
+            TOOL_BOOK_CLINIC_APPOINTMENT,
+            TOOL_CHECK_CLINIC_APPOINTMENT_STATUS,
+            TOOL_GET_CLINIC_DOCTORS,
+            TOOL_BOOK_APPOINTMENT,
+            TOOL_GET_CATALOG_ITEMS,
+            TOOL_CHECK_ORDER_STATUS,
+            TOOL_LOG_UNANSWERED_QUESTION,
+        ],
     },
     "retail": {
         "key": "retail",
@@ -1387,6 +1526,373 @@ def check_pharmacy_order_status(
     except Exception as e:
         logger.error(f"[Pharmacy Agent] check_pharmacy_order_status error: {e}", exc_info=True)
         return {"success": False, "error": "Could not check pharmacy order status right now."}
+
+
+def list_clinic_doctors_and_services(company: Company, query: str = "") -> Dict[str, Any]:
+    """Lists active ClinicDoctor and ClinicService records scoped strictly to `company`."""
+    try:
+        from django.db.models import Q
+        from operations.models import ClinicDoctor, ClinicService
+
+        if not company:
+            return {"success": False, "error": "Clinic tenant context is missing."}
+
+        q = str(query or "").strip()
+        doc_qs = ClinicDoctor.objects.filter(company=company, is_active=True)
+        srv_qs = ClinicService.objects.filter(company=company, is_active=True)
+        if q:
+            doc_qs = doc_qs.filter(
+                Q(full_name__icontains=q) | Q(specialization__icontains=q) | Q(qualification__icontains=q)
+            )
+            srv_qs = srv_qs.filter(Q(name__icontains=q) | Q(category__icontains=q))
+
+        docs = [
+            {
+                "doctor_id": d.id,
+                "full_name": d.full_name,
+                "specialization": d.specialization or "",
+                "qualification": d.qualification or "",
+                "room_number": d.room_number or "",
+                "available_days": d.available_days if isinstance(d.available_days, list) else [],
+                "start_time": _format_time_12h(d.start_time) if d.start_time else "",
+                "end_time": _format_time_12h(d.end_time) if d.end_time else "",
+                "consultation_fee": float(d.consultation_fee or 0),
+                "follow_up_fee": float(d.follow_up_fee or 0),
+            }
+            for d in doc_qs.order_by("full_name")[:20]
+        ]
+        srvs = [
+            {
+                "service_id": s.id,
+                "name": s.name,
+                "category": s.category,
+                "price": float(s.price or 0),
+                "duration_minutes": int(s.duration_minutes or 15),
+            }
+            for s in srv_qs.order_by("category", "name")[:25]
+        ]
+        return {
+            "success": True,
+            "doctors": docs,
+            "services": srvs,
+        }
+    except Exception as e:
+        logger.error(f"[Clinic Agent] list_clinic_doctors_and_services error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not load clinic doctors and services right now."}
+
+
+def _resolve_clinic_doctor_and_date(company: Company, doctor_name_or_id: str, appointment_date: Optional[str]):
+    from datetime import datetime as _dt, timedelta as _td
+    from operations.models import ClinicDoctor
+
+    doctors = list(ClinicDoctor.objects.filter(company=company, is_active=True).order_by("full_name"))
+    if not doctors:
+        return None, None, "No active doctors are currently listed in this clinic."
+
+    raw_doc = str(doctor_name_or_id or "").strip()
+    matched_doc = None
+    if raw_doc.isdigit():
+        matched_doc = next((d for d in doctors if d.id == int(raw_doc)), None)
+    if not matched_doc and raw_doc:
+        q = raw_doc.lower()
+        for d in doctors:
+            if q in (d.full_name or "").lower():
+                matched_doc = d
+                break
+        if not matched_doc:
+            for d in doctors:
+                spec = (d.specialization or "").lower()
+                if q in spec or spec in q:
+                    matched_doc = d
+                    break
+    if not matched_doc:
+        available = ", ".join(f"{d.full_name} ({d.specialization})" for d in doctors[:6])
+        return None, None, f"Could not find doctor matching '{raw_doc}'. Available clinic doctors: {available}."
+
+    today = timezone.localdate()
+    raw_date = str(appointment_date or "").strip().lower()
+    if not raw_date or raw_date == "today":
+        target_date = today
+    elif raw_date == "tomorrow":
+        target_date = today + _td(days=1)
+    else:
+        try:
+            target_date = _dt.strptime(raw_date[:10], "%Y-%m-%d").date()
+        except ValueError:
+            target_date = today
+    return matched_doc, target_date, ""
+
+
+def check_clinic_slot_availability(
+    company: Company,
+    doctor_name_or_id: str = "",
+    appointment_date: Optional[str] = None,
+    requested_time: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Deterministic check of doctor working days, working hours, and live booked slots.
+    Returns `requested_time_available` (bool), exact `reason`, and `nearest_available_slots` (AM/PM).
+    """
+    try:
+        from operations.clinic_ops_views import (
+            _format_time_12h as _cln_fmt_12h,
+            _parse_time,
+            _time_to_minutes,
+            get_doctor_slot_schedule,
+            get_nearest_available_slots,
+        )
+        from operations.models import ClinicAppointment
+
+        if not company:
+            return {"success": False, "error": "Clinic tenant context is missing."}
+
+        matched_doc, target_date, err = _resolve_clinic_doctor_and_date(company, doctor_name_or_id, appointment_date)
+        if not matched_doc:
+            return {"success": False, "error": err}
+
+        schedule = get_doctor_slot_schedule(company, matched_doc, target_date)
+        parsed_time = _parse_time(requested_time) if requested_time else None
+        nearest = get_nearest_available_slots(schedule, parsed_time, limit=4)
+
+        req_available = True
+        reason = "Available"
+
+        if not schedule["is_working_day"]:
+            req_available = False
+            next_hint = (
+                f" Next available working date is {schedule['next_working_date']}."
+                if schedule["next_working_date"]
+                else ""
+            )
+            reason = f"{matched_doc.full_name} is off on {schedule['weekday']} ({schedule['date']}).{next_hint}"
+        elif schedule["has_configured_hours"]:
+            avail_list = schedule["available_slots"]
+            if parsed_time is None:
+                if not avail_list:
+                    req_available = False
+                    reason = f"{matched_doc.full_name} is fully booked on {schedule['date']}."
+                else:
+                    reason = f"{len(avail_list)} slots available during {schedule['working_hours']}."
+            else:
+                last_valid = _parse_time(schedule["slots"][-1]["time"]) if schedule["slots"] else None
+                req_12 = _cln_fmt_12h(parsed_time)
+                if (
+                    parsed_time < matched_doc.start_time
+                    or parsed_time >= matched_doc.end_time
+                    or (last_valid and parsed_time > last_valid)
+                ):
+                    req_available = False
+                    reason = f"Outside {matched_doc.full_name}'s hours ({schedule['working_hours']})."
+                else:
+                    req_min = _time_to_minutes(parsed_time)
+                    slot_mins = schedule["slot_duration_minutes"]
+                    booked_hit = any(
+                        abs(req_min - _time_to_minutes(_parse_time(bs["time"]))) < slot_mins
+                        for bs in schedule["booked_slots"]
+                    )
+                    if booked_hit:
+                        req_available = False
+                        reason = f"{req_12} is already booked for {matched_doc.full_name}."
+                    else:
+                        req_available = True
+                        reason = f"{req_12} is available."
+        elif parsed_time is not None:
+            req_12 = _cln_fmt_12h(parsed_time)
+            collision = (
+                ClinicAppointment.objects.filter(
+                    company=company,
+                    doctor=matched_doc,
+                    appointment_date=target_date,
+                    appointment_time=parsed_time,
+                )
+                .exclude(status__in=[ClinicAppointment.STATUS_CANCELLED, ClinicAppointment.STATUS_NO_SHOW])
+                .exists()
+            )
+            if collision:
+                req_available = False
+                reason = f"{req_12} is already booked for {matched_doc.full_name}."
+            else:
+                reason = f"{req_12} is available."
+
+        return {
+            "success": True,
+            "doctor_id": matched_doc.id,
+            "doctor_name": matched_doc.full_name,
+            "room_number": matched_doc.room_number or "",
+            "date": schedule["date"],
+            "is_working_day": schedule["is_working_day"],
+            "next_working_date": schedule["next_working_date"],
+            "working_hours": schedule["working_hours"],
+            "slot_duration_minutes": schedule["slot_duration_minutes"],
+            "requested_time": _cln_fmt_12h(parsed_time) if parsed_time else "",
+            "requested_time_available": req_available,
+            "reason": reason,
+            "nearest_available_slots": [s["label"] for s in nearest],
+            "available_slots_24h": [s["time"] for s in nearest],
+        }
+    except Exception as e:
+        logger.error(f"[Clinic Agent] check_clinic_slot_availability error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not check clinic slot availability right now."}
+
+
+def book_clinic_appointment(
+    company: Company,
+    doctor_name_or_id: str = "",
+    appointment_date: Optional[str] = None,
+    patient_name: str = "",
+    patient_phone: str = "",
+    visit_type: str = "new",
+    appointment_time: Optional[str] = None,
+    service_name: str = "",
+    source: str = "whatsapp",
+) -> Dict[str, Any]:
+    """
+    Validates explicit patient full name & contact phone, resolves ClinicDoctor and optional ClinicService
+    within `company`, enforces deterministic slot availability, and atomically creates a ClinicAppointment.
+    """
+    try:
+        from django.db.models import Q
+        from operations.clinic_ops_views import ClinicSlotError, _parse_time, create_clinic_appointment_atomic
+        from operations.models import ClinicAppointment, ClinicService
+
+        if not company:
+            return {"success": False, "error": "Clinic tenant context is missing."}
+
+        clean_name = str(patient_name or "").strip()
+        if not clean_name or clean_name.lower() in _PLACEHOLDER_PATIENT_NAMES or len(clean_name) < 2:
+            return {
+                "success": False,
+                "needs_patient_name": True,
+                "error": "Please ask the user for the patient's full name before confirming the clinic appointment.",
+            }
+
+        clean_phone = str(patient_phone or "").strip()
+        if not clean_phone:
+            return {
+                "success": False,
+                "needs_patient_phone": True,
+                "error": "Please confirm the contact phone number before confirming the clinic appointment.",
+            }
+
+        matched_doc, target_date, doc_err = _resolve_clinic_doctor_and_date(company, doctor_name_or_id, appointment_date)
+        if not matched_doc:
+            return {"success": False, "error": doc_err}
+
+        matched_srv = None
+        clean_srv = str(service_name or "").strip()
+        if clean_srv:
+            matched_srv = (
+                ClinicService.objects.filter(company=company, is_active=True)
+                .filter(Q(name__iexact=clean_srv) | Q(name__icontains=clean_srv))
+                .first()
+            )
+
+        parsed_time = _parse_time(appointment_time) if appointment_time else None
+        src = ClinicAppointment.SRC_WEB_AGENT if source == "web_agent" else ClinicAppointment.SRC_WHATSAPP
+
+        try:
+            appt = create_clinic_appointment_atomic(
+                company=company,
+                doctor=matched_doc,
+                patient_name=clean_name,
+                patient_phone=clean_phone,
+                service=matched_srv,
+                appointment_date=target_date,
+                appointment_time=parsed_time,
+                visit_type=str(visit_type or "new").strip().lower(),
+                source=src,
+            )
+        except ClinicSlotError as se:
+            return {
+                "success": False,
+                "error": se.message,
+                "code": se.code,
+                "working_hours": se.working_hours,
+                "next_working_date": se.next_working_date,
+                "suggested_slots": [s["label"] for s in se.suggested_slots],
+                "suggested_slots_24h": [s["time"] for s in se.suggested_slots],
+            }
+
+        fee_val = int(appt.fee) if appt.fee == int(appt.fee) else float(appt.fee)
+        room_str = f" in {matched_doc.room_number}" if matched_doc.room_number else ""
+        time_str = f" at {_format_time_12h(appt.appointment_time)}" if appt.appointment_time else ""
+        confirmation = (
+            f"Appointment confirmed for {appt.patient_name} with {matched_doc.full_name} on "
+            f"{appt.appointment_date.isoformat()}{time_str}. Token Number: {appt.token_number}, "
+            f"Fee: Rs. {fee_val}{room_str}."
+        )
+        return {
+            "success": True,
+            "appointment_id": appt.id,
+            "patient_id": appt.patient_id,
+            "patient_code": appt.patient.patient_code if appt.patient else "",
+            "token_number": appt.token_number,
+            "doctor_name": matched_doc.full_name,
+            "room_number": matched_doc.room_number or "",
+            "appointment_date": appt.appointment_date.isoformat(),
+            "appointment_time": _format_time_12h(appt.appointment_time) if appt.appointment_time else "",
+            "fee": fee_val,
+            "source": appt.source,
+            "confirmation_message": confirmation,
+        }
+    except Exception as e:
+        logger.error(f"[Clinic Agent] book_clinic_appointment error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not complete clinic appointment booking right now."}
+
+
+def check_clinic_appointment_status(
+    company: Company,
+    patient_phone: str = "",
+    appointment_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Looks up upcoming/today ClinicAppointment rows for `company` matching `patient_phone`."""
+    try:
+        from operations.clinic_ops_views import _normalize_phone_digits, _parse_date
+        from operations.models import ClinicAppointment
+
+        if not company:
+            return {"success": False, "error": "Clinic tenant context is missing."}
+
+        norm = _normalize_phone_digits(patient_phone)
+        if not norm:
+            return {"success": True, "found": False, "appointments": [], "message": "Please share your phone number to check appointment status."}
+
+        qs = (
+            ClinicAppointment.objects.filter(company=company)
+            .select_related("doctor", "patient")
+            .order_by("-appointment_date", "token_number")
+        )
+        parsed_dt = _parse_date(appointment_date)
+        if parsed_dt:
+            qs = qs.filter(appointment_date=parsed_dt)
+        else:
+            qs = qs.filter(appointment_date__gte=timezone.localdate() - timedelta(days=1))
+
+        matched = []
+        for a in qs[:60]:
+            if _normalize_phone_digits(a.patient_phone) == norm:
+                matched.append({
+                    "appointment_id": a.id,
+                    "token_number": int(a.token_number),
+                    "patient_name": a.patient_name,
+                    "doctor_name": a.doctor.full_name if a.doctor else "",
+                    "room_number": a.doctor.room_number if a.doctor else "",
+                    "appointment_date": a.appointment_date.isoformat(),
+                    "appointment_time": _format_time_12h(a.appointment_time) if a.appointment_time else "",
+                    "status": a.status,
+                    "status_label": a.get_status_display(),
+                    "fee": float(a.fee or 0),
+                })
+
+        return {
+            "success": True,
+            "found": len(matched) > 0,
+            "count": len(matched),
+            "appointments": matched,
+        }
+    except Exception as e:
+        logger.error(f"[Clinic Agent] check_clinic_appointment_status error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not check clinic appointment status right now."}
 
 
 def execute_book_lab_test(
@@ -3298,6 +3804,37 @@ def _generate_agent_reply(
                             company=company,
                             order_number=fn_args.get("order_number") or "",
                             customer_phone=fn_args.get("customer_phone") or sender_phone,
+                        )
+                    elif fn_name == "list_clinic_doctors_and_services":
+                        tool_result = list_clinic_doctors_and_services(
+                            company=company,
+                            query=fn_args.get("query") or "",
+                        )
+                    elif fn_name == "check_clinic_slot_availability":
+                        tool_result = check_clinic_slot_availability(
+                            company=company,
+                            doctor_name_or_id=fn_args.get("doctor_name_or_id") or "",
+                            appointment_date=fn_args.get("appointment_date"),
+                            requested_time=fn_args.get("requested_time"),
+                        )
+                    elif fn_name == "book_clinic_appointment":
+                        cln_src = "web_agent" if conversation_obj else "whatsapp"
+                        tool_result = book_clinic_appointment(
+                            company=company,
+                            doctor_name_or_id=fn_args.get("doctor_name_or_id") or "",
+                            appointment_date=fn_args.get("appointment_date"),
+                            patient_name=fn_args.get("patient_name") or "",
+                            patient_phone=fn_args.get("patient_phone") or sender_phone,
+                            visit_type=fn_args.get("visit_type") or "new",
+                            appointment_time=fn_args.get("appointment_time"),
+                            service_name=fn_args.get("service_name") or "",
+                            source=cln_src,
+                        )
+                    elif fn_name == "check_clinic_appointment_status":
+                        tool_result = check_clinic_appointment_status(
+                            company=company,
+                            patient_phone=fn_args.get("patient_phone") or sender_phone,
+                            appointment_date=fn_args.get("appointment_date"),
                         )
                     elif fn_name == "get_clinic_doctors":
                         tool_result = execute_get_clinic_doctors(
