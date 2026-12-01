@@ -70,6 +70,8 @@ export const pharmacyApi = {
   // Pharmacy Modules 2–4: Orders/POS, Rx Queue, Customers & Refills
   getDashboardSummary: (period = "7d") =>
     api.get("/operations/pharmacy/dashboard-summary/", { params: { period } }),
+  getReports: (period = "30d") =>
+    api.get("/operations/pharmacy/reports/", { params: { period } }),
   listOrders: (params = {}) => api.get("/operations/pharmacy/orders/", { params }),
   getOrder: (id) => api.get(`/operations/pharmacy/orders/${id}/`),
   createOrder: (data) => api.post("/operations/pharmacy/orders/", data),

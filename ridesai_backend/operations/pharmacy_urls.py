@@ -16,10 +16,12 @@ from operations.pharmacy_views import (
     PharmacyRefillsAPIView,
     PharmacyRefillDetailAPIView,
     PharmacyDashboardSummaryAPIView,
+    PharmacyReportsAPIView,
 )
 
 urlpatterns = [
     path("dashboard-summary/", PharmacyDashboardSummaryAPIView.as_view(), name="pharmacy-dashboard-summary"),
+    path("reports/", PharmacyReportsAPIView.as_view(), name="pharmacy-reports"),
     path("medicines/", PharmacyMedicinesAPIView.as_view(), name="pharmacy-medicines"),
     path("medicines/<int:pk>/", PharmacyMedicineDetailAPIView.as_view(), name="pharmacy-medicine-detail"),
     path("medicines/<int:pk>/batches/", PharmacyMedicineBatchesAPIView.as_view(), name="pharmacy-medicine-batches"),

@@ -10373,3 +10373,46 @@ class PharmacyModule5AndAITests(TestCase):
         ).first()
         self.assertIsNotNone(rx_obj)
         self.assertEqual(rx_obj.status, PharmacyPrescriptionUpload.STATUS_PENDING)
+
+    def test_pharmacy_reports_financial_category_expiry_and_isolation(self):
+        # Give alt_batch a known cost_price so COGS & Profit are deterministic
+        self.alt_batch.cost_price = Decimal("25.00")
+        self.alt_batch.save(update_fields=["cost_price"])
+
+        # Create 1 paid POS order (4x Calpol @ 40 = 160, COGS = 4*25 = 100, profit = 60)
+        o_pos = self.client_a.post(
+            "/api/operations/pharmacy/orders/",
+            {
+                "customer_name": "Bilal Aslam",
+                "customer_phone": "+923001231234",
+                "order_type": "walk_in",
+                "source": "pos",
+                "payment_status": "paid",
+                "payment_method": "cash",
+                "items": [{"medicine_id": self.med_alt.id, "quantity": 4}],
+            },
+            format="json",
+        )
+        self.assertEqual(o_pos.status_code, 201)
+
+        rep = self.client_a.get("/api/operations/pharmacy/reports/?period=30d").json()
+        fin = rep["financial_summary"]
+        self.assertEqual(fin["gross_revenue"], 160.0)
+        self.assertEqual(fin["estimated_cogs"], 100.0)
+        self.assertEqual(fin["estimated_profit"], 60.0)
+        self.assertEqual(fin["average_order_value"], 160.0)
+        self.assertEqual(fin["paid_vs_unpaid"]["paid_orders"], 1)
+        self.assertEqual(fin["paid_vs_unpaid"]["paid_revenue"], 160.0)
+        # Remaining alt_batch qty is 25 - 4 = 21 units * Rs. 40 = Rs. 840 at expiry risk (20d left)
+        self.assertEqual(fin["expiry_risk_value"], 840.0)
+        self.assertEqual(len(rep["expiry_risk_report"]), 1)
+        self.assertEqual(rep["expiry_risk_report"][0]["quantity_available"], 21)
+        self.assertEqual(rep["sales_by_category"][0]["category"], "tablet")
+        self.assertEqual(rep["sales_by_category"][0]["units_sold"], 4)
+        self.assertEqual(rep["top_selling_medicines"][0]["medicine_name"], "Calpol 500mg")
+
+        # Strict multi-tenant isolation for Pharmacy B
+        rep_b = self.client_b.get("/api/operations/pharmacy/reports/?period=30d").json()
+        self.assertEqual(rep_b["financial_summary"]["gross_revenue"], 0.0)
+        self.assertEqual(rep_b["financial_summary"]["expiry_risk_value"], 0.0)
+        self.assertEqual(len(rep_b["expiry_risk_report"]), 0)
