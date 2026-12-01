@@ -8817,7 +8817,7 @@ class HospitalModule2Tests(TestCase):
         self.assertIn("Dr. Ayesha Khan", ai_block)
         self.assertIn("Cardiologist", ai_block)
         self.assertIn("Rs. 3000", ai_block)
-        self.assertIn("Mon 09:00-14:00", ai_block)
+        self.assertIn("Monday 9:00 AM-2:00 PM", ai_block)
 
         ctx = get_business_context_for_company(self.hospital_a)
         prompt = _build_system_prompt(customer_name="Patient", context=ctx)
@@ -11191,3 +11191,361 @@ class ClinicModule5AndAITests(TestCase):
         )
         self.assertFalse(sun_book["success"])
         self.assertEqual(sun_book["code"], "off_day")
+
+
+class HospitalParityUpgradeTests(TestCase):
+    """
+    Tests Hospital Vertical Parity Upgrade:
+    1. Deterministic OPD Slot Engine (off-day, out-of-hours, double-booking rejections + /slots/ endpoint)
+    2. Family-Safe MRN (same phone + different full names create separate HospitalPatient MRNs)
+    3. Hospital AI Agent Slot Guardrail (check_hospital_slot_availability + book_hospital_appointment)
+    4. Bird's-Eye Daily Ledger (/dashboard-ledger/) & Separate Historical Reports (/reports/) + tenant isolation
+    """
+
+    def setUp(self):
+        from datetime import time as _time
+        from operations.models import (
+            HospitalBed,
+            HospitalDepartment,
+            HospitalDoctor,
+            HospitalDoctorSchedule,
+            HospitalWard,
+        )
+
+        self.hosp_a = Company.objects.create(
+            name="Apex Care Hospital",
+            business_type="hospital",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.hosp_b = Company.objects.create(
+            name="Beta General Hospital",
+            business_type="hospital",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="hosp_parity_a",
+            email="parity_a@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.hosp_a,
+        )
+        self.owner_b = User.objects.create_user(
+            username="hosp_parity_b",
+            email="parity_b@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.hosp_b,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+        self.dept_a = HospitalDepartment.objects.create(
+            company=self.hosp_a, name="Cardiology", code="CARD", is_active=True
+        )
+        self.doc_a = HospitalDoctor.objects.create(
+            company=self.hosp_a,
+            department=self.dept_a,
+            full_name="Dr. Ayesha Khan",
+            specialization="Cardiologist",
+            room_number="OPD-101",
+            consultation_fee=Decimal("2500.00"),
+            slot_duration_minutes=15,
+            is_active=True,
+        )
+        # Active schedule: Mon-Sat 09:00 - 12:00 (Sunday off)
+        for day_code in ("mon", "tue", "wed", "thu", "fri", "sat"):
+            HospitalDoctorSchedule.objects.create(
+                company=self.hosp_a,
+                doctor=self.doc_a,
+                day_of_week=day_code,
+                start_time=_time(9, 0),
+                end_time=_time(12, 0),
+                is_active=True,
+            )
+
+        self.ward_a = HospitalWard.objects.create(
+            company=self.hosp_a,
+            department=self.dept_a,
+            name="Cardiac ICU",
+            ward_type=HospitalWard.WARD_ICU,
+            daily_bed_rate=Decimal("10000.00"),
+        )
+        self.bed_a = HospitalBed.objects.create(
+            company=self.hosp_a,
+            ward=self.ward_a,
+            bed_number="ICU-01",
+            status=HospitalBed.STATUS_AVAILABLE,
+        )
+
+    def _next_weekday(self, weekday_idx: int):
+        today = timezone.localdate()
+        delta = (weekday_idx - today.weekday()) % 7
+        return today + timedelta(days=delta or 7)
+
+    def test_slot_engine_blocks_off_day_out_of_hours_and_double_booking(self):
+        work_date = self._next_weekday(0)  # Next Monday
+        sunday_date = self._next_weekday(6)  # Next Sunday (off day)
+
+        # 1. Slots endpoint shows working day + 12 open slots (09:00..11:45)
+        slots_res = self.client_a.get(
+            f"/api/operations/hospital/doctors/{self.doc_a.id}/slots/?date={work_date.isoformat()}"
+        )
+        self.assertEqual(slots_res.status_code, 200)
+        sdata = slots_res.json()
+        self.assertTrue(sdata["has_configured_schedules"])
+        self.assertTrue(sdata["is_working_day"])
+        self.assertEqual(sdata["total_slots"], 12)
+        self.assertEqual(sdata["available_count"], 12)
+
+        # 2. Off-day (Sunday) rejected with 400 + next_working_date
+        off_res = self.client_a.post(
+            "/api/operations/hospital/appointments/",
+            {
+                "doctor_id": self.doc_a.id,
+                "patient_name": "Tariq Mahmood",
+                "patient_phone": "03001112233",
+                "appointment_date": sunday_date.isoformat(),
+                "appointment_time": "10:00",
+            },
+            format="json",
+        )
+        self.assertEqual(off_res.status_code, 400)
+        self.assertEqual(off_res.json()["code"], "doctor_off_day")
+        self.assertEqual(off_res.json()["next_working_date"], (sunday_date + timedelta(days=1)).isoformat())
+
+        # 3. Outside OPD hours rejected with working_hours + suggested_slots
+        ooh_res = self.client_a.post(
+            "/api/operations/hospital/appointments/",
+            {
+                "doctor_id": self.doc_a.id,
+                "patient_name": "Tariq Mahmood",
+                "patient_phone": "03001112233",
+                "appointment_date": work_date.isoformat(),
+                "appointment_time": "15:00",
+            },
+            format="json",
+        )
+        self.assertEqual(ooh_res.status_code, 400)
+        self.assertEqual(ooh_res.json()["code"], "outside_working_hours")
+        self.assertTrue(len(ooh_res.json()["suggested_slots"]) > 0)
+
+        # 4. Book 10:00 AM -> succeeds
+        ok_res = self.client_a.post(
+            "/api/operations/hospital/appointments/",
+            {
+                "doctor_id": self.doc_a.id,
+                "patient_name": "Tariq Mahmood",
+                "patient_phone": "03001112233",
+                "appointment_date": work_date.isoformat(),
+                "appointment_time": "10:00",
+            },
+            format="json",
+        )
+        self.assertEqual(ok_res.status_code, 201)
+
+        # 5. Double book 10:00 AM -> rejected with slot_already_booked
+        dup_res = self.client_a.post(
+            "/api/operations/hospital/appointments/",
+            {
+                "doctor_id": self.doc_a.id,
+                "patient_name": "Sana Tariq",
+                "patient_phone": "03001112233",
+                "appointment_date": work_date.isoformat(),
+                "appointment_time": "10:00",
+            },
+            format="json",
+        )
+        self.assertEqual(dup_res.status_code, 400)
+        self.assertEqual(dup_res.json()["code"], "slot_already_booked")
+
+        # 6. Slots endpoint now shows 11 open / 1 booked
+        after = self.client_a.get(
+            f"/api/operations/hospital/doctors/{self.doc_a.id}/slots/?date={work_date.isoformat()}"
+        ).json()
+        self.assertEqual(after["available_count"], 11)
+        self.assertEqual(after["booked_count"], 1)
+        self.assertIn("10:00 AM", after["booked_slots"])
+
+    def test_family_safe_mrn_and_ai_slot_guardrail(self):
+        from operations.models import HospitalPatient
+        from operations.whatsapp_agent import book_hospital_appointment, check_hospital_slot_availability
+
+        work_date = self._next_weekday(1)  # Tuesday
+
+        # 1. AI checks 10:15 AM -> available
+        chk1 = check_hospital_slot_availability(
+            company=self.hosp_a,
+            doctor_name_or_id="Dr. Ayesha Khan",
+            appointment_date=work_date.isoformat(),
+            requested_time="10:15 AM",
+        )
+        self.assertTrue(chk1["success"])
+        self.assertTrue(chk1["requested_time_available"])
+
+        # 2. Book Family Member 1 on shared phone 03009998877
+        b1 = book_hospital_appointment(
+            company=self.hosp_a,
+            doctor_name="Dr. Ayesha Khan",
+            patient_name="Hamza Raza",
+            patient_phone="03009998877",
+            appointment_date=work_date.isoformat(),
+            appointment_time="10:15",
+            booking_source="whatsapp_ai",
+        )
+        self.assertTrue(b1["success"])
+        self.assertEqual(b1["token_number"], 1)
+
+        # 3. AI re-checks 10:15 AM -> already booked + suggests 10:00 AM / 10:30 AM
+        chk2 = check_hospital_slot_availability(
+            company=self.hosp_a,
+            doctor_name_or_id="Dr. Ayesha Khan",
+            appointment_date=work_date.isoformat(),
+            requested_time="10:15 AM",
+        )
+        self.assertFalse(chk2["requested_time_available"])
+        self.assertIn("already booked", chk2["reason"])
+
+        # 4. Book Family Member 2 at 10:30 AM using +92 format of SAME phone -> distinct Patient + MRN!
+        b2 = book_hospital_appointment(
+            company=self.hosp_a,
+            doctor_name="Dr. Ayesha Khan",
+            patient_name="Zainab Raza",
+            patient_phone="+923009998877",
+            appointment_date=work_date.isoformat(),
+            appointment_time="10:30",
+            booking_source="whatsapp_ai",
+        )
+        self.assertTrue(b2["success"])
+        self.assertEqual(b2["token_number"], 2)
+        self.assertNotEqual(b1["patient_id"], b2["patient_id"])
+        self.assertNotEqual(b1["patient_mrn"], b2["patient_mrn"])
+        self.assertEqual(HospitalPatient.objects.filter(company=self.hosp_a).count(), 2)
+
+        # 5. Book Hamza Raza again in 11:00 slot -> reuses Hamza's MRN (count stays 2)
+        b3 = book_hospital_appointment(
+            company=self.hosp_a,
+            doctor_name="Dr. Ayesha Khan",
+            patient_name="Hamza Raza",
+            patient_phone="+923009998877",
+            appointment_date=work_date.isoformat(),
+            appointment_time="11:00",
+            booking_source="whatsapp_ai",
+        )
+        self.assertTrue(b3["success"])
+        self.assertEqual(b3["patient_id"], b1["patient_id"])
+        self.assertEqual(b3["patient_mrn"], b1["patient_mrn"])
+        self.assertEqual(HospitalPatient.objects.filter(company=self.hosp_a).count(), 2)
+
+    def test_dashboard_ledger_reports_and_tenant_isolation(self):
+        # Book today on a working day by temporarily ensuring today's weekday schedule exists
+        today = timezone.localdate()
+        from datetime import time as _time
+        from operations.models import HospitalDoctorSchedule
+
+        today_code = today.strftime("%a").lower()[:3]
+        if not HospitalDoctorSchedule.objects.filter(doctor=self.doc_a, day_of_week=today_code).exists():
+            HospitalDoctorSchedule.objects.create(
+                company=self.hosp_a,
+                doctor=self.doc_a,
+                day_of_week=today_code,
+                start_time=_time(9, 0),
+                end_time=_time(13, 0),
+                is_active=True,
+            )
+
+        # 1. Create paid OPD appointment (2500) + unpaid OPD appointment (2500)
+        r1 = self.client_a.post(
+            "/api/operations/hospital/appointments/",
+            {
+                "doctor_id": self.doc_a.id,
+                "patient_name": "Nadia Kamal",
+                "patient_phone": "03011234567",
+                "appointment_date": today.isoformat(),
+                "appointment_time": "09:30",
+                "payment_status": "paid",
+                "booking_source": "walk_in",
+            },
+            format="json",
+        )
+        self.assertEqual(r1.status_code, 201)
+        p1_id = r1.json()["patient_id"]
+
+        r2 = self.client_a.post(
+            "/api/operations/hospital/appointments/",
+            {
+                "doctor_id": self.doc_a.id,
+                "patient_name": "Faisal Qureshi",
+                "patient_phone": "03017654321",
+                "appointment_date": today.isoformat(),
+                "appointment_time": "10:00",
+                "payment_status": "unpaid",
+                "booking_source": "whatsapp_ai",
+            },
+            format="json",
+        )
+        self.assertEqual(r2.status_code, 201)
+
+        # 2. Create a paid Lab order (1500)
+        lab_res = self.client_a.post(
+            "/api/operations/hospital/lab-orders/",
+            {
+                "patient_id": p1_id,
+                "doctor_id": self.doc_a.id,
+                "test_name": "Lipid Profile",
+                "fee": 1500,
+                "payment_status": "paid",
+            },
+            format="json",
+        )
+        self.assertEqual(lab_res.status_code, 201)
+
+        # 3. Admit Nadia to ICU bed (daily_rate 10000 -> due while admitted)
+        adm_res = self.client_a.post(
+            f"/api/operations/hospital/beds/{self.bed_a.id}/admit/",
+            {"patient_id": p1_id, "attending_doctor": "Dr. Ayesha Khan", "diagnosis": "Arrhythmia"},
+            format="json",
+        )
+        self.assertEqual(adm_res.status_code, 201)
+
+        # Verify /dashboard-ledger/ totals (billed = 2500 + 2500 + 1500 + 10000 = 16500; collected = 4000; pending = 12500)
+        ledger_res = self.client_a.get(f"/api/operations/hospital/dashboard-ledger/?date={today.isoformat()}")
+        self.assertEqual(ledger_res.status_code, 200)
+        ld = ledger_res.json()
+        self.assertEqual(ld["today_summary"]["opd_appointments_today"], 2)
+        self.assertEqual(ld["today_summary"]["ipd_admitted_count"], 1)
+        self.assertEqual(ld["today_summary"]["beds_occupied"], 1)
+        self.assertEqual(ld["today_summary"]["beds_total"], 1)
+        self.assertEqual(ld["today_summary"]["pending_lab_orders"], 1)
+        self.assertEqual(ld["today_summary"]["total_billed_today"], 16500.0)
+        self.assertEqual(ld["today_summary"]["total_collected_today"], 4000.0)
+        self.assertEqual(ld["today_summary"]["total_pending_today"], 12500.0)
+        self.assertEqual(ld["ledger_totals"]["total_rows"], 4)
+        self.assertEqual(len(ld["doctor_floor"]), 1)
+        self.assertEqual(len(ld["ward_occupancy"]), 1)
+
+        # Verify /reports/?period=30d returns matching financial summary & channels
+        rep_res = self.client_a.get("/api/operations/hospital/reports/?period=30d")
+        self.assertEqual(rep_res.status_code, 200)
+        rep = rep_res.json()
+        self.assertEqual(rep["financial_summary"]["gross_billed"], 16500.0)
+        self.assertEqual(rep["financial_summary"]["total_collected"], 4000.0)
+        self.assertEqual(rep["financial_summary"]["pending_dues"], 12500.0)
+        self.assertEqual(rep["financial_summary"]["total_opd_visits"], 2)
+        self.assertEqual(rep["financial_summary"]["total_ipd_admissions"], 1)
+        self.assertEqual(rep["financial_summary"]["total_lab_orders"], 1)
+        self.assertEqual(len(rep["daily_trend"]), 30)
+        self.assertEqual(len(rep["department_performance"]), 1)
+        self.assertEqual(len(rep["doctor_performance"]), 1)
+
+        # Strict tenant isolation: Hospital B sees 0 entries
+        ledger_b = self.client_b.get(f"/api/operations/hospital/dashboard-ledger/?date={today.isoformat()}").json()
+        rep_b = self.client_b.get("/api/operations/hospital/reports/?period=30d").json()
+        self.assertEqual(ledger_b["ledger_totals"]["total_rows"], 0)
+        self.assertEqual(ledger_b["today_summary"]["total_billed_today"], 0.0)
+        self.assertEqual(rep_b["financial_summary"]["gross_billed"], 0.0)

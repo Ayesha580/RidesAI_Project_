@@ -175,6 +175,8 @@ export const hospitalApi = {
   deleteDoctor: (id) => api.delete(`/operations/hospital/doctors/${id}/`),
   updateDoctorStatus: (id, availability_status) =>
     api.post(`/operations/hospital/doctors/${id}/status/`, { availability_status }),
+  getDoctorSlots: (doctorId, date) =>
+    api.get(`/operations/hospital/doctors/${doctorId}/slots/`, { params: date ? { date } : {} }),
   listAppointments: (params = {}) => api.get("/operations/hospital/appointments/", { params }),
   createAppointment: (data) => api.post("/operations/hospital/appointments/", data),
   updateAppointment: (id, data) => api.patch(`/operations/hospital/appointments/${id}/`, data),
@@ -204,6 +206,10 @@ export const hospitalApi = {
   updateLabOrder: (id, data) => api.patch(`/operations/hospital/lab-orders/${id}/`, data),
   deleteLabOrder: (id) => api.delete(`/operations/hospital/lab-orders/${id}/`),
   submitLabResult: (id, data) => api.post(`/operations/hospital/lab-orders/${id}/result/`, data),
+  getDashboardLedger: (date) =>
+    api.get("/operations/hospital/dashboard-ledger/", { params: date ? { date } : {} }),
+  getReports: (period = "30d") =>
+    api.get("/operations/hospital/reports/", { params: { period } }),
   getReportsSummary: (params = {}) => api.get("/operations/hospital/reports/summary/", { params }),
   getLabBookings: (params = {}) => api.get("/operations/hospital/lab-bookings/", { params }),
   createLabBooking: (data) => api.post("/operations/hospital/lab-bookings/", data),

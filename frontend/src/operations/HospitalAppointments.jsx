@@ -107,6 +107,10 @@ export default function HospitalAppointments({ staff = false }) {
   const [showModal, setShowModal] = useState(false);
   const [editingAppt, setEditingAppt] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [slotData, setSlotData] = useState(null);
+  const [slotsLoading, setSlotsLoading] = useState(false);
+  const [modalError, setModalError] = useState("");
+  const [suggestedSlots, setSuggestedSlots] = useState([]);
 
   const showToast = (msg) => {
     setToast(msg);
@@ -171,12 +175,38 @@ export default function HospitalAppointments({ staff = false }) {
     }
   }, [tab, loadQueue, loadAppointments]);
 
+  const loadDoctorSlots = useCallback(async (doctorId, dateStr) => {
+    if (!doctorId || !dateStr) {
+      setSlotData(null);
+      return;
+    }
+    setSlotsLoading(true);
+    try {
+      const { data } = await hospitalApi.getDoctorSlots(doctorId, dateStr);
+      setSlotData(data || null);
+    } catch {
+      setSlotData(null);
+    } finally {
+      setSlotsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (showModal && !editingAppt && form.doctor_id && form.appointment_date) {
+      loadDoctorSlots(form.doctor_id, form.appointment_date);
+    } else {
+      setSlotData(null);
+    }
+  }, [showModal, editingAppt, form.doctor_id, form.appointment_date, loadDoctorSlots]);
+
   const refreshActive = async () => {
     await Promise.all([loadQueue(true), loadAppointments(true)]);
   };
 
   const openBookModal = (preselectDoctorId = "") => {
     setEditingAppt(null);
+    setModalError("");
+    setSuggestedSlots([]);
     const chosenDoc = doctors.find((d) => String(d.id) === String(preselectDoctorId));
     setForm({
       ...EMPTY_FORM,
@@ -190,6 +220,8 @@ export default function HospitalAppointments({ staff = false }) {
 
   const openEditModal = (appt) => {
     setEditingAppt(appt);
+    setModalError("");
+    setSuggestedSlots([]);
     setForm({
       doctor_id: String(appt.doctor_id || ""),
       department_id: appt.department_id ? String(appt.department_id) : "",
@@ -210,9 +242,11 @@ export default function HospitalAppointments({ staff = false }) {
   };
 
   const handleDoctorChange = (nextDocId) => {
+    setModalError("");
+    setSuggestedSlots([]);
     const doc = doctors.find((d) => String(d.id) === String(nextDocId));
     if (!doc) {
-      setForm((prev) => ({ ...prev, doctor_id: nextDocId }));
+      setForm((prev) => ({ ...prev, doctor_id: nextDocId, appointment_time: "" }));
       return;
     }
     const autoFee =
@@ -224,6 +258,7 @@ export default function HospitalAppointments({ staff = false }) {
       doctor_id: nextDocId,
       department_id: doc.department_id ? String(doc.department_id) : prev.department_id,
       consultation_fee: String(autoFee ?? ""),
+      appointment_time: "",
     }));
   };
 
@@ -248,6 +283,8 @@ export default function HospitalAppointments({ staff = false }) {
     e.preventDefault();
     setSaving(true);
     setError("");
+    setModalError("");
+    setSuggestedSlots([]);
     try {
       const payload = {
         ...form,
@@ -268,7 +305,19 @@ export default function HospitalAppointments({ staff = false }) {
       await refreshActive();
     } catch (err) {
       const d = err?.response?.data;
-      setError(d?.detail || d?.doctor_id || d?.patient_name || "Could not save appointment.");
+      const msg = d?.error || d?.detail || d?.doctor_id || d?.patient_name || "Could not save appointment.";
+      setModalError(msg);
+      if (Array.isArray(d?.suggested_slots_24h) && d.suggested_slots_24h.length > 0) {
+        setSuggestedSlots(
+          d.suggested_slots_24h.map((t24, i) => ({
+            time_24h: t24,
+            time_12h: d.suggested_slots?.[i] || formatTime12h(t24),
+          }))
+        );
+      }
+      if (!editingAppt && form.doctor_id && form.appointment_date) {
+        loadDoctorSlots(form.doctor_id, form.appointment_date);
+      }
     } finally {
       setSaving(false);
     }
@@ -1058,20 +1107,140 @@ export default function HospitalAppointments({ staff = false }) {
                   type="date"
                   disabled={Boolean(editingAppt)}
                   value={form.appointment_date}
-                  onChange={(e) => setForm({ ...form, appointment_date: e.target.value })}
+                  onChange={(e) => {
+                    setModalError("");
+                    setSuggestedSlots([]);
+                    setForm({ ...form, appointment_date: e.target.value, appointment_time: "" });
+                  }}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}
                 />
               </div>
               <div>
-                <label style={{ fontSize: 11.5, fontWeight: 700, color: "#475569", display: "block", marginBottom: 4 }}>Time</label>
-                <input
-                  type="time"
-                  value={form.appointment_time}
-                  onChange={(e) => setForm({ ...form, appointment_time: e.target.value })}
-                  style={{ width: "100%", padding: "8px 10px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}
-                />
+                <label style={{ fontSize: 11.5, fontWeight: 700, color: "#475569", display: "block", marginBottom: 4 }}>
+                  {editingAppt || !slotData?.has_configured_schedules ? "Time" : "Selected Slot"}
+                </label>
+                {editingAppt || !slotData?.has_configured_schedules ? (
+                  <input
+                    type="time"
+                    value={form.appointment_time}
+                    onChange={(e) => setForm({ ...form, appointment_time: e.target.value })}
+                    style={{ width: "100%", padding: "8px 10px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}
+                  />
+                ) : (
+                  <div
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 9,
+                      border: `1px solid ${form.appointment_time ? ACCENT : "#cbd5e1"}`,
+                      background: form.appointment_time ? "#fdf4ff" : "#f8fafc",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      color: form.appointment_time ? "#86198f" : "#64748b",
+                    }}
+                  >
+                    {form.appointment_time ? formatTime12h(form.appointment_time) : "Next open slot"}
+                  </div>
+                )}
               </div>
             </div>
+
+            {!editingAppt && form.doctor_id && (
+              <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 12, padding: 12, display: "grid", gap: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 12, fontWeight: 800, color: "#0f172a" }}>🕒 Available OPD Slots</span>
+                  {slotData?.has_configured_schedules && slotData?.is_working_day && (
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "#86198f", background: "#fdf4ff", border: "1px solid #f0abfc", borderRadius: 999, padding: "2px 9px" }}>
+                      {slotData.working_hours} • {slotData.available_count} open / {slotData.booked_count} booked
+                    </span>
+                  )}
+                </div>
+
+                {slotsLoading ? (
+                  <div style={{ fontSize: 12, color: "#64748b" }}>Loading doctor schedule...</div>
+                ) : slotData?.has_configured_schedules ? (
+                  !slotData.is_working_day ? (
+                    <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 9, padding: "9px 11px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: "#92400e" }}>
+                        Doctor is off on {slotData.weekday} ({slotData.date}).
+                      </span>
+                      {slotData.next_working_date && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalError("");
+                            setForm((prev) => ({ ...prev, appointment_date: slotData.next_working_date, appointment_time: "" }));
+                          }}
+                          style={{ border: "none", background: ACCENT, color: "#240729", borderRadius: 8, padding: "5px 10px", fontSize: 11.5, fontWeight: 800, cursor: "pointer" }}
+                        >
+                          Jump to {slotData.next_working_date}
+                        </button>
+                      )}
+                    </div>
+                  ) : slotData.slots?.length === 0 ? (
+                    <div style={{ fontSize: 12, color: "#64748b" }}>No discrete slots configured for this day.</div>
+                  ) : (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 132, overflowY: "auto" }}>
+                      {slotData.slots.map((s) => {
+                        const selected = form.appointment_time === s.time_24h;
+                        return (
+                          <button
+                            key={s.time_24h}
+                            type="button"
+                            disabled={!s.available}
+                            title={s.available ? `Select ${s.time_12h}` : `Booked (${s.token_display})`}
+                            onClick={() => {
+                              setModalError("");
+                              setForm((prev) => ({ ...prev, appointment_time: selected ? "" : s.time_24h }));
+                            }}
+                            style={{
+                              padding: "5px 10px",
+                              borderRadius: 8,
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              cursor: s.available ? "pointer" : "not-allowed",
+                              border: selected ? `1.5px solid ${ACCENT}` : s.available ? "1px solid #cbd5e1" : "1px solid #e2e8f0",
+                              background: selected ? ACCENT : s.available ? "#fff" : "#f1f5f9",
+                              color: selected ? "#240729" : s.available ? "#0f172a" : "#94a3b8",
+                              textDecoration: s.available ? "none" : "line-through",
+                            }}
+                          >
+                            {s.time_12h}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : (
+                  <div style={{ fontSize: 11.5, color: "#64748b" }}>
+                    No fixed weekly OPD hours set for this doctor yet — enter any preferred time above.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {modalError && (
+              <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", borderRadius: 10, padding: "10px 12px", fontSize: 12, fontWeight: 600, display: "grid", gap: 6 }}>
+                <div>⚠️ {modalError}</div>
+                {suggestedSlots.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 700 }}>Try nearest open slot:</span>
+                    {suggestedSlots.map((sug) => (
+                      <button
+                        key={sug.time_24h}
+                        type="button"
+                        onClick={() => {
+                          setModalError("");
+                          setForm((prev) => ({ ...prev, appointment_time: sug.time_24h }));
+                        }}
+                        style={{ border: `1px solid ${ACCENT}`, background: "#fff", color: "#86198f", borderRadius: 7, padding: "3px 9px", fontSize: 11.5, fontWeight: 800, cursor: "pointer" }}
+                      >
+                        {sug.time_12h}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <input

@@ -345,6 +345,36 @@ TOOL_BOOK_LAB_TEST = {
     },
 }
 
+TOOL_CHECK_HOSPITAL_SLOT_AVAILABILITY = {
+    "type": "function",
+    "function": {
+        "name": "check_hospital_slot_availability",
+        "description": (
+            "Checks real-time OPD doctor schedule, working hours, and exact open vs booked time slots "
+            "for a given date (and optional requested time). ALWAYS call this tool BEFORE promising any "
+            "appointment time or calling `book_hospital_appointment`."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "doctor_name_or_id": {
+                    "type": "string",
+                    "description": "Doctor's full name, numeric ID, or medical specialty/department (e.g., 'Dr. Ayesha Khan' or 'Cardiology').",
+                },
+                "appointment_date": {
+                    "type": "string",
+                    "description": "Date in YYYY-MM-DD format, 'today', or 'tomorrow'. Defaults to today.",
+                },
+                "requested_time": {
+                    "type": "string",
+                    "description": "Optional requested time slot to validate (e.g., '10:30 AM' or '14:00').",
+                },
+            },
+            "required": ["doctor_name_or_id"],
+        },
+    },
+}
+
 TOOL_BOOK_HOSPITAL_APPOINTMENT = {
     "type": "function",
     "function": {
@@ -773,7 +803,10 @@ CATEGORY_AGENT_PROFILES = {
             "specialist doctors, OPD timings, consultation fees in Rs., OPD appointment bookings, and lab/diagnostic test bookings.\n"
             "- DEPARTMENTS & BEDS: Call `get_hospital_departments` when a patient asks about departments, emergency, ICU, wards, or bed availability.\n"
             "- DOCTORS & OPD: Call `get_clinic_doctors` to share active specialist doctors, qualifications, OPD hours, and fees in Rs.\n"
+            "- STRICT SLOT VERIFICATION RULE (MANDATORY): NEVER claim a doctor is available at a requested time or promise a slot without calling `check_hospital_slot_availability` first. "
+            "If `requested_time_available` is False, clearly explain the exact reason (doctor off-day, outside OPD hours, or slot already booked) and ONLY offer the exact `suggested_slots` / `available_slots` returned by the tool (or `next_working_date` on an off day).\n"
             "- OPD APPOINTMENTS (STRICT PATIENT IDENTITY RULE): NEVER call `book_hospital_appointment` until the user has explicitly provided the patient's full name in the conversation (do NOT silently substitute the WhatsApp profile name, 'Guest', 'Patient', or 'WhatsApp User' — someone may be booking for a family member). Before confirming, briefly ask for the patient's full name and confirm whether their current WhatsApp number should be used as the contact number (or if they prefer a different number). Once confirmed, call `book_hospital_appointment` and state the doctor name, date, exact time slot (if available), token number, consultation fee in Rs., and room.\n"
+            "- FAMILY BOOKINGS: When booking for multiple family members from the same WhatsApp/phone number, ask for each patient's explicit full name and book each person into a separate open time slot (separate MRNs are created automatically).\n"
             "- LAB / DIAGNOSTIC TESTS: Collect patient's name, phone, test name, and preferred date/time, then call `book_lab_test`.\n"
             "- PREVENTIVE CHECKUP / LAB CROSS-SELL (when upselling is enabled): Before confirming an OPD appointment or lab test, "
             "politely suggest 1 relevant preventive health checkup package or complementary diagnostic test from THIS hospital's active catalog with its exact Rs. price (ask only once; respect declines immediately).\n"
@@ -783,6 +816,7 @@ CATEGORY_AGENT_PROFILES = {
         "tools": [
             TOOL_GET_HOSPITAL_DEPARTMENTS,
             TOOL_GET_CLINIC_DOCTORS,
+            TOOL_CHECK_HOSPITAL_SLOT_AVAILABILITY,
             TOOL_BOOK_HOSPITAL_APPOINTMENT,
             TOOL_BOOK_APPOINTMENT,
             TOOL_BOOK_LAB_TEST,
@@ -1124,6 +1158,174 @@ _PLACEHOLDER_PATIENT_NAMES = {
 }
 
 
+def _match_hospital_doctor(company: Company, doctor_name_or_id: str):
+    """Matches an active HospitalDoctor strictly scoped to `company` by ID, name, specialization, or department."""
+    from operations.models import HospitalDoctor
+
+    doctors = list(
+        HospitalDoctor.objects.filter(company=company, is_active=True)
+        .select_related("department")
+        .prefetch_related("schedules")
+        .order_by("full_name")
+    )
+    if not doctors:
+        return None, []
+
+    raw_q = str(doctor_name_or_id or "").strip()
+    if raw_q.isdigit():
+        by_id = next((d for d in doctors if d.id == int(raw_q)), None)
+        if by_id:
+            return by_id, doctors
+
+    q = raw_q.lower()
+    if q:
+        for d in doctors:
+            if q in (d.full_name or "").lower():
+                return d, doctors
+        for d in doctors:
+            spec = (d.specialization or "").lower()
+            dept = (d.department.name if d.department else "").lower()
+            if q in spec or q in dept or any(tok[:5] in q for tok in re.findall(r"[a-z]{5,}", f"{spec} {dept}")):
+                return d, doctors
+    return None, doctors
+
+
+def check_hospital_slot_availability(
+    company: Company,
+    doctor_name_or_id: str,
+    appointment_date: Optional[str] = None,
+    requested_time: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Deterministic Hospital OPD slot checker strictly scoped to `company`.
+    Returns real-time open slots, working hours, and exact availability for `requested_time`.
+    """
+    try:
+        from datetime import datetime as _dt, timedelta as _td
+        from operations.hospital_views import (
+            get_hospital_doctor_slot_schedule,
+            get_hospital_nearest_available_slots,
+            _parse_time,
+            _time_to_minutes,
+        )
+
+        if not company:
+            return {"success": False, "error": "Hospital tenant context is missing."}
+
+        matched_doc, doctors = _match_hospital_doctor(company, doctor_name_or_id)
+        if not doctors:
+            return {"success": False, "error": "No active doctors are currently listed in this hospital."}
+        if not matched_doc:
+            available_names = ", ".join(d.full_name for d in doctors[:6])
+            return {
+                "success": False,
+                "error": f"Could not find a doctor matching {doctor_name_or_id}. Available doctors: {available_names}.",
+            }
+
+        today = timezone.localdate()
+        raw_date = str(appointment_date or "").strip().lower()
+        if not raw_date or raw_date == "today":
+            target_date = today
+        elif raw_date == "tomorrow":
+            target_date = today + _td(days=1)
+        else:
+            try:
+                target_date = _dt.strptime(raw_date[:10], "%Y-%m-%d").date()
+            except ValueError:
+                target_date = today
+
+        schedule = get_hospital_doctor_slot_schedule(company, matched_doc, target_date)
+        fee_val = int(matched_doc.consultation_fee) if matched_doc.consultation_fee == int(matched_doc.consultation_fee) else float(matched_doc.consultation_fee)
+
+        requested_time_available = None
+        reason = ""
+        suggested_slots = list(schedule["available_slots"][:4])
+        req_parsed = _parse_time(requested_time) if requested_time else None
+
+        if requested_time and not req_parsed:
+            requested_time_available = False
+            reason = f"Could not understand requested time '{requested_time}'. Please pick an open slot."
+        elif req_parsed is not None:
+            slot_mins = schedule["slot_duration_minutes"]
+            req_min = _time_to_minutes(req_parsed)
+            if schedule["has_configured_schedules"]:
+                if not schedule["is_working_day"]:
+                    requested_time_available = False
+                    reason = (
+                        f"{matched_doc.full_name} is not available on {target_date.strftime('%A')}, "
+                        f"{target_date.isoformat()}."
+                    )
+                    if schedule["next_working_date"]:
+                        reason += f" Next working day: {schedule['next_working_date']}."
+                else:
+                    day_code = target_date.strftime("%a").lower()[:3]
+                    day_scheds = [s for s in matched_doc.schedules.all() if s.is_active and s.day_of_week == day_code]
+                    in_window = any(
+                        (_time_to_minutes(s.start_time) or 0) <= req_min
+                        and req_min + slot_mins <= (_time_to_minutes(s.end_time) or 0)
+                        for s in day_scheds
+                    )
+                    if not in_window:
+                        requested_time_available = False
+                        sug_12, _ = get_hospital_nearest_available_slots(schedule, req_parsed, limit=4)
+                        suggested_slots = sug_12
+                        reason = (
+                            f"{_format_time_12h(req_parsed)} is outside {matched_doc.full_name}'s OPD hours "
+                            f"({schedule['working_hours']})."
+                        )
+                    else:
+                        matched_slot = next(
+                            (
+                                s for s in schedule["slots"]
+                                if abs((_time_to_minutes(_parse_time(s["time_24h"])) or 0) - req_min) < slot_mins
+                            ),
+                            None,
+                        )
+                        if matched_slot and not matched_slot["available"]:
+                            requested_time_available = False
+                            sug_12, _ = get_hospital_nearest_available_slots(schedule, req_parsed, limit=4)
+                            suggested_slots = sug_12
+                            reason = (
+                                f"{_format_time_12h(req_parsed)} is already booked for {matched_doc.full_name} "
+                                f"on {target_date.isoformat()}."
+                            )
+                        else:
+                            requested_time_available = True
+                            reason = f"{_format_time_12h(req_parsed)} is open."
+            else:
+                if _format_time_12h(req_parsed) in schedule["booked_slots"]:
+                    requested_time_available = False
+                    reason = (
+                        f"{_format_time_12h(req_parsed)} is already booked for {matched_doc.full_name} "
+                        f"on {target_date.isoformat()}."
+                    )
+                else:
+                    requested_time_available = True
+                    reason = f"{_format_time_12h(req_parsed)} is open."
+
+        return {
+            "success": True,
+            "doctor_id": matched_doc.id,
+            "doctor_name": matched_doc.full_name,
+            "department_name": matched_doc.department.name if matched_doc.department else "",
+            "room_number": matched_doc.room_number or "",
+            "consultation_fee": fee_val,
+            "date": schedule["date"],
+            "is_working_day": schedule["is_working_day"],
+            "has_configured_schedules": schedule["has_configured_schedules"],
+            "working_hours": schedule["working_hours"],
+            "next_working_date": schedule["next_working_date"],
+            "requested_time_available": requested_time_available,
+            "reason": reason,
+            "available_slots": schedule["available_slots"],
+            "suggested_slots": suggested_slots,
+            "booked_slots": schedule["booked_slots"],
+        }
+    except Exception as e:
+        logger.error(f"[Hospital Agent] check_hospital_slot_availability error: {e}", exc_info=True)
+        return {"success": False, "error": "Could not check hospital slot availability right now."}
+
+
 def book_hospital_appointment(
     company: Company,
     doctor_name: str,
@@ -1137,13 +1339,13 @@ def book_hospital_appointment(
 ) -> Dict[str, Any]:
     """
     Matches an active HospitalDoctor by name/specialization/department (strictly scoped to `company`),
-    enforces an explicit non-placeholder patient full name, atomically creates a HospitalAppointment
-    with the next daily token_number, and returns a clean plain-text confirmation (no * or _ markdown).
+    enforces an explicit non-placeholder patient full name, atomically validates schedules/slots and
+    creates a HospitalAppointment with the next daily token_number, returning a plain-text confirmation.
     """
     try:
         from datetime import datetime as _dt, timedelta as _td
         from operations.models import HospitalDoctor, HospitalAppointment
-        from operations.hospital_views import create_hospital_appointment_atomic, _parse_time
+        from operations.hospital_views import HospitalSlotError, create_hospital_appointment_atomic, _parse_time
 
         if not company:
             return {"success": False, "error": "Hospital tenant context is missing."}
@@ -1178,28 +1380,9 @@ def book_hospital_appointment(
 
         parsed_time = _parse_time(appointment_time) if appointment_time else None
 
-        doctors = list(
-            HospitalDoctor.objects.filter(company=company, is_active=True)
-            .select_related("department")
-            .prefetch_related("schedules")
-        )
+        matched_doc, doctors = _match_hospital_doctor(company, doctor_name)
         if not doctors:
             return {"success": False, "error": "No active doctors are currently listed in this hospital."}
-
-        q = str(doctor_name or "").strip().lower()
-        matched_doc = None
-        if q:
-            for d in doctors:
-                if q in (d.full_name or "").lower():
-                    matched_doc = d
-                    break
-            if not matched_doc:
-                for d in doctors:
-                    spec = (d.specialization or "").lower()
-                    dept = (d.department.name if d.department else "").lower()
-                    if q in spec or q in dept or any(tok[:5] in q for tok in re.findall(r"[a-z]{5,}", f"{spec} {dept}")):
-                        matched_doc = d
-                        break
         if not matched_doc:
             available_names = ", ".join(d.full_name for d in doctors[:6])
             return {
@@ -1214,17 +1397,28 @@ def book_hospital_appointment(
             HospitalAppointment.SOURCE_WALK_IN,
         ) else HospitalAppointment.SOURCE_WHATSAPP_AI
 
-        appt = create_hospital_appointment_atomic(
-            company=company,
-            doctor=matched_doc,
-            patient_name=clean_patient,
-            patient_phone=clean_phone,
-            appointment_date=target_date,
-            appointment_time=parsed_time,
-            visit_type=str(visit_type or "new").strip().lower(),
-            booking_source=src,
-            chief_complaint=str(chief_complaint or "").strip(),
-        )
+        try:
+            appt = create_hospital_appointment_atomic(
+                company=company,
+                doctor=matched_doc,
+                patient_name=clean_patient,
+                patient_phone=clean_phone,
+                appointment_date=target_date,
+                appointment_time=parsed_time,
+                visit_type=str(visit_type or "new").strip().lower(),
+                booking_source=src,
+                chief_complaint=str(chief_complaint or "").strip(),
+            )
+        except HospitalSlotError as se:
+            return {
+                "success": False,
+                "error": se.message,
+                "code": se.code,
+                "working_hours": se.working_hours,
+                "next_working_date": se.next_working_date,
+                "suggested_slots": se.suggested_slots,
+                "suggested_slots_24h": se.suggested_slots_24h,
+            }
 
         fee_val = int(appt.consultation_fee) if appt.consultation_fee == int(appt.consultation_fee) else float(appt.consultation_fee)
         room_part = f" in {matched_doc.room_number}" if matched_doc.room_number else ""
@@ -3850,6 +4044,13 @@ def _generate_agent_reply(
                             preferred_date=fn_args.get("preferred_date"),
                             preferred_time=fn_args.get("preferred_time"),
                             reason=fn_args.get("reason"),
+                        )
+                    elif fn_name == "check_hospital_slot_availability":
+                        tool_result = check_hospital_slot_availability(
+                            company=company,
+                            doctor_name_or_id=fn_args.get("doctor_name_or_id", ""),
+                            appointment_date=fn_args.get("appointment_date"),
+                            requested_time=fn_args.get("requested_time"),
                         )
                     elif fn_name == "book_hospital_appointment":
                         src_channel = "web_voice_ai" if conversation_obj else "whatsapp_ai"
