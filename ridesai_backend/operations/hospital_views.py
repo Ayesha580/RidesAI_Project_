@@ -4,9 +4,10 @@ Provides CRUD endpoints for Hospital Departments & Ward Bed Availability,
 Lab / Diagnostic Test Bookings, and real-time Hospital Operations Summary.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, time as dt_time, timedelta
 from decimal import Decimal
 import math
+import re
 from typing import Optional
 
 from django.db import IntegrityError, transaction
@@ -1324,6 +1325,252 @@ class HospitalDoctorStatusAPIView(HospitalBaseAPIView):
 
 
 # ============================================================================
+# Hospital Deterministic OPD Slot Engine
+# ============================================================================
+
+def _normalize_name_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(name or "").strip().lower()).strip()
+
+
+def _format_time_12h(t) -> str:
+    if not t:
+        return ""
+    if hasattr(t, "strftime"):
+        return t.strftime("%I:%M %p").lstrip("0")
+    return str(t)
+
+
+def _time_to_minutes(t) -> Optional[int]:
+    if t is None:
+        return None
+    if hasattr(t, "hour") and hasattr(t, "minute"):
+        return int(t.hour) * 60 + int(t.minute)
+    return None
+
+
+class HospitalSlotError(ValueError):
+    """Structured exception raised when an OPD slot violates schedule or availability rules."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "slot_unavailable",
+        working_hours: str = "",
+        next_working_date: Optional[str] = None,
+        suggested_slots: Optional[list] = None,
+        suggested_slots_24h: Optional[list] = None,
+    ):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.working_hours = working_hours
+        self.next_working_date = next_working_date
+        self.suggested_slots = list(suggested_slots or [])
+        self.suggested_slots_24h = list(suggested_slots_24h or [])
+
+    def to_dict(self) -> dict:
+        return {
+            "detail": self.message,
+            "error": self.message,
+            "code": self.code,
+            "working_hours": self.working_hours,
+            "next_working_date": self.next_working_date,
+            "suggested_slots": self.suggested_slots,
+            "suggested_slots_24h": self.suggested_slots_24h,
+        }
+
+
+def get_hospital_doctor_slot_schedule(company, doctor: HospitalDoctor, target_date) -> dict:
+    """
+    Computes exact discrete OPD slots for `(company, doctor, target_date)` using `HospitalDoctorSchedule`
+    windows and `doctor.slot_duration_minutes`, subtracting non-cancelled/non-no-show appointments.
+    """
+    slot_mins = max(5, int(doctor.slot_duration_minutes or 15))
+    active_schedules = list(doctor.schedules.filter(is_active=True).order_by("start_time"))
+
+    active_appts = list(
+        HospitalAppointment.objects.filter(
+            company=company,
+            doctor=doctor,
+            appointment_date=target_date,
+        )
+        .exclude(status__in=[HospitalAppointment.STATUS_CANCELLED, HospitalAppointment.STATUS_NO_SHOW])
+        .order_by("appointment_time", "token_number", "id")
+    )
+
+    booked_entries = []
+    for a in active_appts:
+        bm = _time_to_minutes(a.appointment_time)
+        if bm is not None:
+            booked_entries.append((bm, a))
+
+    booked_slots = [_format_time_12h(a.appointment_time) for _, a in booked_entries if a.appointment_time]
+    dept_name = doctor.department.name if doctor.department else ""
+
+    if not active_schedules:
+        return {
+            "doctor_id": doctor.id,
+            "doctor_name": doctor.full_name,
+            "department_name": dept_name,
+            "room_number": doctor.room_number or "",
+            "date": target_date.isoformat(),
+            "weekday": target_date.strftime("%a"),
+            "has_configured_schedules": False,
+            "is_working_day": True,
+            "working_hours": "",
+            "working_hours_start": None,
+            "working_hours_end": None,
+            "available_days": [],
+            "next_working_date": None,
+            "slot_duration_minutes": slot_mins,
+            "slots": [],
+            "available_slots": [],
+            "available_slots_24h": [],
+            "booked_slots": booked_slots,
+            "total_slots": 0,
+            "available_count": 0,
+            "booked_count": len(booked_entries),
+        }
+
+    available_days = sorted(
+        {s.day_of_week for s in active_schedules},
+        key=lambda d: DAY_ORDER.get(d, 99),
+    )
+    day_code = target_date.strftime("%a").lower()[:3]
+    day_schedules = [s for s in active_schedules if s.day_of_week == day_code]
+
+    if not day_schedules:
+        next_working_date = None
+        avail_set = set(available_days)
+        for offset in range(1, 15):
+            cand = target_date + timedelta(days=offset)
+            if cand.strftime("%a").lower()[:3] in avail_set:
+                next_working_date = cand.isoformat()
+                break
+        return {
+            "doctor_id": doctor.id,
+            "doctor_name": doctor.full_name,
+            "department_name": dept_name,
+            "room_number": doctor.room_number or "",
+            "date": target_date.isoformat(),
+            "weekday": target_date.strftime("%a"),
+            "has_configured_schedules": True,
+            "is_working_day": False,
+            "working_hours": "",
+            "working_hours_start": None,
+            "working_hours_end": None,
+            "available_days": available_days,
+            "next_working_date": next_working_date,
+            "slot_duration_minutes": slot_mins,
+            "slots": [],
+            "available_slots": [],
+            "available_slots_24h": [],
+            "booked_slots": booked_slots,
+            "total_slots": 0,
+            "available_count": 0,
+            "booked_count": len(booked_entries),
+        }
+
+    slot_minutes_set = set()
+    for sched in day_schedules:
+        start_m = _time_to_minutes(sched.start_time)
+        end_m = _time_to_minutes(sched.end_time)
+        if start_m is None or end_m is None or end_m <= start_m:
+            continue
+        cur = start_m
+        while cur + slot_mins <= end_m:
+            slot_minutes_set.add(cur)
+            cur += slot_mins
+
+    slots = []
+    available_slots = []
+    available_slots_24h = []
+    for sm in sorted(slot_minutes_set):
+        slot_t = dt_time(sm // 60, sm % 60)
+        time_24h = slot_t.strftime("%H:%M")
+        time_12h = _format_time_12h(slot_t)
+        matched_appt = next((a for bm, a in booked_entries if abs(sm - bm) < slot_mins), None)
+        is_avail = matched_appt is None
+        slots.append({
+            "time_24h": time_24h,
+            "time_12h": time_12h,
+            "available": is_avail,
+            "is_booked": not is_avail,
+            "token_display": f"#{matched_appt.token_number:02d}" if matched_appt else "",
+        })
+        if is_avail:
+            available_slots.append(time_12h)
+            available_slots_24h.append(time_24h)
+
+    working_hours = ", ".join(
+        f"{_format_time_12h(s.start_time)} - {_format_time_12h(s.end_time)}"
+        for s in day_schedules
+    )
+    earliest_start = min((s.start_time for s in day_schedules), default=None)
+    latest_end = max((s.end_time for s in day_schedules), default=None)
+
+    return {
+        "doctor_id": doctor.id,
+        "doctor_name": doctor.full_name,
+        "department_name": dept_name,
+        "room_number": doctor.room_number or "",
+        "date": target_date.isoformat(),
+        "weekday": target_date.strftime("%a"),
+        "has_configured_schedules": True,
+        "is_working_day": True,
+        "working_hours": working_hours,
+        "working_hours_start": earliest_start.strftime("%H:%M") if earliest_start else None,
+        "working_hours_end": latest_end.strftime("%H:%M") if latest_end else None,
+        "available_days": available_days,
+        "next_working_date": target_date.isoformat(),
+        "slot_duration_minutes": slot_mins,
+        "slots": slots,
+        "available_slots": available_slots,
+        "available_slots_24h": available_slots_24h,
+        "booked_slots": booked_slots,
+        "total_slots": len(slots),
+        "available_count": len(available_slots),
+        "booked_count": len(slots) - len(available_slots),
+    }
+
+
+def get_hospital_nearest_available_slots(schedule: dict, requested_time=None, limit: int = 4):
+    open_slots = [s for s in schedule.get("slots", []) if s.get("available")]
+    if not open_slots:
+        return [], []
+    req_min = _time_to_minutes(requested_time) if requested_time else None
+    if req_min is None:
+        chosen = open_slots[:limit]
+    else:
+        def _dist(slot_obj):
+            parsed = _parse_time(slot_obj.get("time_24h"))
+            sm = _time_to_minutes(parsed) if parsed else 0
+            return (abs(sm - req_min), sm)
+        chosen = sorted(open_slots, key=_dist)[:limit]
+    return [c["time_12h"] for c in chosen], [c["time_24h"] for c in chosen]
+
+
+class HospitalDoctorSlotsAPIView(HospitalBaseAPIView):
+    """GET /api/operations/hospital/doctors/<pk>/slots/?date=YYYY-MM-DD"""
+
+    def get(self, request, pk: int):
+        company = self._get_company(request)
+        if not company:
+            return Response({"detail": "No company associated with this account."}, status=403)
+        doc = (
+            HospitalDoctor.objects.filter(pk=pk, company=company)
+            .select_related("department")
+            .prefetch_related("schedules")
+            .first()
+        )
+        if not doc:
+            return Response({"detail": "Doctor not found in your hospital."}, status=404)
+        target_date = _parse_date(request.query_params.get("date")) or timezone.localdate()
+        return Response(get_hospital_doctor_slot_schedule(company, doc, target_date), status=200)
+
+
+# ============================================================================
 # Hospital Module 3: OPD Appointments & Live Token Queue APIs
 # ============================================================================
 
@@ -1373,8 +1620,9 @@ def find_or_create_hospital_patient(
     gender: str = "",
 ) -> Optional[HospitalPatient]:
     """
-    Looks up an existing HospitalPatient in `company` by normalized phone number.
-    If not found (and full_name + phone are provided), atomically creates one with an MRN.
+    Family-safe EMR lookup: matches an existing HospitalPatient in `company` ONLY when BOTH
+    normalized phone number AND normalized case-insensitive full name match, so family members
+    booking from the same phone number receive separate MRNs instead of colliding.
     """
     clean_name = str(full_name or "").strip()[:255]
     clean_phone = str(phone or "").strip()[:50]
@@ -1382,12 +1630,19 @@ def find_or_create_hospital_patient(
         return None
 
     norm_phone = _normalize_phone_digits(clean_phone)
-    existing = HospitalPatient.objects.filter(company=company, phone=clean_phone).first()
-    if not existing and norm_phone:
-        for p in HospitalPatient.objects.filter(company=company).only("id", "phone", "age", "gender"):
-            if _normalize_phone_digits(p.phone) == norm_phone:
-                existing = HospitalPatient.objects.get(pk=p.pk)
-                break
+    norm_name = _normalize_name_key(clean_name)
+
+    def _find_matching_patient():
+        candidates = HospitalPatient.objects.filter(company=company).only("id", "full_name", "phone", "age", "gender")
+        for p in candidates:
+            phone_match = (p.phone == clean_phone) or (norm_phone and _normalize_phone_digits(p.phone) == norm_phone)
+            if not phone_match:
+                continue
+            if not norm_name or _normalize_name_key(p.full_name) == norm_name:
+                return HospitalPatient.objects.get(pk=p.pk)
+        return None
+
+    existing = _find_matching_patient()
 
     if existing:
         upd = []
@@ -1411,8 +1666,8 @@ def find_or_create_hospital_patient(
 
     with transaction.atomic():
         Company.objects.select_for_update().get(pk=company.pk)
-        # Re-check inside lock
-        recheck = HospitalPatient.objects.filter(company=company, phone=clean_phone).first()
+        # Re-check inside lock with the exact same phone + full_name rule
+        recheck = _find_matching_patient()
         if recheck:
             return recheck
         mrn = _next_sequential_code(company, HospitalPatient, "mrn", "MRN")
@@ -1446,9 +1701,9 @@ def create_hospital_appointment_atomic(
     notes: str = "",
 ) -> HospitalAppointment:
     """
-    Atomically assigns the next sequential daily token_number for (company, doctor, appointment_date)
-    by locking the parent HospitalDoctor row inside transaction.atomic(), and automatically
-    links or creates a HospitalPatient EMR profile with an MRN by normalized phone.
+    Atomically enforces doctor OPD schedules & slot availability (when configured) and prevents
+    same-slot double bookings before assigning the next sequential daily token_number for
+    `(company, doctor, appointment_date)` and linking a family-safe HospitalPatient EMR profile.
     """
     valid_visit = {c[0] for c in HospitalAppointment.VISIT_TYPE_CHOICES}
     vt = visit_type if visit_type in valid_visit else HospitalAppointment.VISIT_NEW
@@ -1459,20 +1714,92 @@ def create_hospital_appointment_atomic(
     valid_src = {c[0] for c in HospitalAppointment.BOOKING_SOURCE_CHOICES}
     src = booking_source if booking_source in valid_src else HospitalAppointment.SOURCE_WALK_IN
 
-    linked_patient = patient
-    if linked_patient is None and str(patient_phone or "").strip():
-        linked_patient = find_or_create_hospital_patient(
-            company=company,
-            full_name=patient_name,
-            phone=patient_phone,
-            age=patient_age,
-            gender=patient_gender,
-        )
-
     with transaction.atomic():
+        Company.objects.select_for_update().get(pk=company.pk)
         locked_doc = HospitalDoctor.objects.select_for_update().get(
             pk=doctor.pk, company=company
         )
+        schedule = get_hospital_doctor_slot_schedule(company, locked_doc, appointment_date)
+        slot_mins = schedule["slot_duration_minutes"]
+
+        active_day_appts = list(
+            HospitalAppointment.objects.filter(
+                company=company,
+                doctor=locked_doc,
+                appointment_date=appointment_date,
+            ).exclude(status__in=[HospitalAppointment.STATUS_CANCELLED, HospitalAppointment.STATUS_NO_SHOW])
+        )
+
+        resolved_time = appointment_time
+        if schedule["has_configured_schedules"]:
+            if not schedule["is_working_day"]:
+                raise HospitalSlotError(
+                    f"{locked_doc.full_name} is not available on {appointment_date.strftime('%A')}, {appointment_date.isoformat()}.",
+                    code="doctor_off_day",
+                    next_working_date=schedule["next_working_date"],
+                )
+            if resolved_time is None:
+                if schedule["available_slots_24h"]:
+                    resolved_time = _parse_time(schedule["available_slots_24h"][0])
+                else:
+                    raise HospitalSlotError(
+                        f"{locked_doc.full_name} is fully booked on {appointment_date.isoformat()}.",
+                        code="fully_booked",
+                        working_hours=schedule["working_hours"],
+                    )
+            else:
+                req_min = _time_to_minutes(resolved_time)
+                day_code = appointment_date.strftime("%a").lower()[:3]
+                day_schedules = list(locked_doc.schedules.filter(is_active=True, day_of_week=day_code))
+                in_window = any(
+                    (_time_to_minutes(s.start_time) or 0) <= req_min
+                    and req_min + slot_mins <= (_time_to_minutes(s.end_time) or 0)
+                    for s in day_schedules
+                )
+                if not in_window:
+                    sug_12, sug_24 = get_hospital_nearest_available_slots(schedule, resolved_time, limit=4)
+                    raise HospitalSlotError(
+                        f"{_format_time_12h(resolved_time)} is outside {locked_doc.full_name}'s OPD hours ({schedule['working_hours']}).",
+                        code="outside_working_hours",
+                        working_hours=schedule["working_hours"],
+                        suggested_slots=sug_12,
+                        suggested_slots_24h=sug_24,
+                    )
+                collision = any(
+                    a.appointment_time is not None and abs(req_min - (_time_to_minutes(a.appointment_time) or 0)) < slot_mins
+                    for a in active_day_appts
+                )
+                if collision:
+                    sug_12, sug_24 = get_hospital_nearest_available_slots(schedule, resolved_time, limit=4)
+                    raise HospitalSlotError(
+                        f"{_format_time_12h(resolved_time)} is already booked for {locked_doc.full_name} on {appointment_date.isoformat()}.",
+                        code="slot_already_booked",
+                        working_hours=schedule["working_hours"],
+                        suggested_slots=sug_12,
+                        suggested_slots_24h=sug_24,
+                    )
+        elif resolved_time is not None:
+            req_min = _time_to_minutes(resolved_time)
+            collision = any(
+                a.appointment_time is not None and abs(req_min - (_time_to_minutes(a.appointment_time) or 0)) < slot_mins
+                for a in active_day_appts
+            )
+            if collision:
+                raise HospitalSlotError(
+                    f"{_format_time_12h(resolved_time)} is already booked for {locked_doc.full_name} on {appointment_date.isoformat()}.",
+                    code="slot_already_booked",
+                )
+
+        linked_patient = patient
+        if linked_patient is None and str(patient_phone or "").strip():
+            linked_patient = find_or_create_hospital_patient(
+                company=company,
+                full_name=patient_name,
+                phone=patient_phone,
+                age=patient_age,
+                gender=patient_gender,
+            )
+
         max_token = (
             HospitalAppointment.objects.filter(
                 company=company,
@@ -1508,7 +1835,7 @@ def create_hospital_appointment_atomic(
             patient_age=patient_age,
             patient_gender=str(patient_gender or "").strip()[:20],
             appointment_date=appointment_date,
-            appointment_time=appointment_time,
+            appointment_time=resolved_time,
             token_number=next_token,
             visit_type=vt,
             status=HospitalAppointment.STATUS_BOOKED,
@@ -1625,23 +1952,26 @@ class HospitalAppointmentsAPIView(HospitalBaseAPIView):
             except (TypeError, ValueError):
                 patient_age = None
 
-        appt = create_hospital_appointment_atomic(
-            company=company,
-            doctor=doctor,
-            patient_name=patient_name,
-            patient_phone=patient_phone,
-            appointment_date=appt_date,
-            appointment_time=appt_time,
-            department=dept,
-            patient_age=patient_age,
-            patient_gender=str(request.data.get("patient_gender") or "").strip(),
-            visit_type=str(request.data.get("visit_type") or HospitalAppointment.VISIT_NEW).strip().lower(),
-            consultation_fee=request.data.get("consultation_fee"),
-            payment_status=str(request.data.get("payment_status") or HospitalAppointment.PAYMENT_UNPAID).strip().lower(),
-            booking_source=str(request.data.get("booking_source") or HospitalAppointment.SOURCE_WALK_IN).strip().lower(),
-            chief_complaint=str(request.data.get("chief_complaint") or "").strip(),
-            notes=str(request.data.get("notes") or "").strip(),
-        )
+        try:
+            appt = create_hospital_appointment_atomic(
+                company=company,
+                doctor=doctor,
+                patient_name=patient_name,
+                patient_phone=patient_phone,
+                appointment_date=appt_date,
+                appointment_time=appt_time,
+                department=dept,
+                patient_age=patient_age,
+                patient_gender=str(request.data.get("patient_gender") or "").strip(),
+                visit_type=str(request.data.get("visit_type") or HospitalAppointment.VISIT_NEW).strip().lower(),
+                consultation_fee=request.data.get("consultation_fee"),
+                payment_status=str(request.data.get("payment_status") or HospitalAppointment.PAYMENT_UNPAID).strip().lower(),
+                booking_source=str(request.data.get("booking_source") or HospitalAppointment.SOURCE_WALK_IN).strip().lower(),
+                chief_complaint=str(request.data.get("chief_complaint") or "").strip(),
+                notes=str(request.data.get("notes") or "").strip(),
+            )
+        except HospitalSlotError as se:
+            return Response(se.to_dict(), status=400)
         return Response(_serialize_appointment(appt), status=201)
 
 
@@ -2061,37 +2391,47 @@ class HospitalPatientDetailAPIView(HospitalBaseAPIView):
             .order_by("-created_at")[:50]
         )
 
-        # Match OPD appointments & IPD admissions by FK link OR normalized phone
+        # Match OPD appointments & IPD admissions by FK link, or phone+name only when FK is unlinked
         norm_phone = _normalize_phone_digits(patient.phone)
+        norm_pname = _normalize_name_key(patient.full_name)
         appt_qs = HospitalAppointment.objects.filter(company=company).select_related(
             "doctor", "doctor__department", "department", "patient"
         )
         adm_qs = HospitalAdmission.objects.filter(company=company).select_related("bed__ward", "patient")
 
+        def _row_matches_patient(row, name_attr: str, phone_attr: str) -> bool:
+            if getattr(row, "patient_id", None) == patient.id:
+                return True
+            if getattr(row, "patient_id", None) is not None:
+                return False
+            r_phone = getattr(row, phone_attr, "") or ""
+            phone_ok = bool((norm_phone and _normalize_phone_digits(r_phone) == norm_phone) or (patient.phone and r_phone == patient.phone))
+            if not phone_ok:
+                return False
+            r_name = _normalize_name_key(getattr(row, name_attr, "") or "")
+            return not r_name or not norm_pname or r_name == norm_pname
+
         appts = [
             a for a in appt_qs.order_by("-appointment_date", "-token_number")[:120]
-            if a.patient_id == patient.id
-            or (norm_phone and _normalize_phone_digits(a.patient_phone) == norm_phone)
-            or (patient.phone and a.patient_phone == patient.phone)
+            if _row_matches_patient(a, "patient_name", "patient_phone")
         ][:30]
         adms = [
             a for a in adm_qs.order_by("-admitted_at")[:120]
-            if a.patient_id == patient.id
-            or (norm_phone and _normalize_phone_digits(a.patient_phone) == norm_phone)
-            or (patient.phone and a.patient_phone == patient.phone)
+            if _row_matches_patient(a, "patient_name", "patient_phone")
         ][:20]
 
         current_bed_obj = (
-            HospitalBed.objects.filter(company=company, status=HospitalBed.STATUS_OCCUPIED)
+            HospitalBed.objects.filter(company=company, status=HospitalBed.STATUS_OCCUPIED, patient=patient)
             .select_related("ward", "patient")
-            .filter(Q(patient=patient) | (Q(current_patient_phone=patient.phone) if patient.phone else Q(pk__in=[])))
             .first()
         )
         if not current_bed_obj and norm_phone:
             for b in HospitalBed.objects.filter(company=company, status=HospitalBed.STATUS_OCCUPIED).select_related("ward", "patient"):
-                if _normalize_phone_digits(b.current_patient_phone) == norm_phone:
-                    current_bed_obj = b
-                    break
+                if b.patient_id is None and _normalize_phone_digits(b.current_patient_phone) == norm_phone:
+                    b_name = _normalize_name_key(b.current_patient_name)
+                    if not b_name or not norm_pname or b_name == norm_pname:
+                        current_bed_obj = b
+                        break
 
         payload = _serialize_hospital_patient(patient, prescriptions_count=rx_qs.count())
         payload["prescriptions"] = [_serialize_hospital_prescription(rx, include_print_meta=True) for rx in rx_qs]
@@ -2874,4 +3214,534 @@ class HospitalReportsSummaryAPIView(HospitalBaseAPIView):
             "departments": dept_rows,
             "top_doctors": top_doctors,
             "daily_trend": daily_trend,
+        }, status=200)
+
+
+class HospitalDashboardLedgerAPIView(HospitalBaseAPIView):
+    """
+    GET /api/operations/hospital/dashboard-ledger/?date=YYYY-MM-DD
+    Bird's-Eye Daily Ledger & Live Operations snapshot for the Hospital owner/receptionist.
+    Merges OPD appointments, IPD admissions/discharges, and Lab orders into one chronological
+    ledger without double counting. Strictly scoped to `request.user.company`.
+    """
+
+    def get(self, request):
+        company = self._get_company(request)
+        if not company:
+            return Response({"detail": "No company associated with this account."}, status=403)
+
+        target_date = _parse_date(request.query_params.get("date")) or timezone.localdate()
+        day_code = target_date.strftime("%a").lower()[:3]
+
+        appts = list(
+            HospitalAppointment.objects.filter(company=company, appointment_date=target_date)
+            .select_related("doctor", "doctor__department", "department", "patient")
+            .order_by("appointment_time", "token_number", "id")
+        )
+        lab_orders = list(
+            HospitalLabOrder.objects.filter(company=company, created_at__date=target_date)
+            .select_related("patient", "doctor", "doctor__department", "test")
+            .order_by("created_at", "id")
+        )
+        ipd_events = list(
+            HospitalAdmission.objects.filter(company=company)
+            .filter(Q(admitted_at__date=target_date) | Q(discharged_at__date=target_date))
+            .select_related("patient", "bed", "bed__ward")
+            .order_by("admitted_at", "id")
+        )
+
+        # OPD KPI counts & financials
+        waiting_count = sum(
+            1 for a in appts if a.status in (HospitalAppointment.STATUS_BOOKED, HospitalAppointment.STATUS_CHECKED_IN)
+        )
+        in_consult_count = sum(1 for a in appts if a.status == HospitalAppointment.STATUS_IN_CONSULTATION)
+        completed_count = sum(1 for a in appts if a.status == HospitalAppointment.STATUS_COMPLETED)
+        cancelled_count = sum(
+            1 for a in appts if a.status in (HospitalAppointment.STATUS_CANCELLED, HospitalAppointment.STATUS_NO_SHOW)
+        )
+
+        # IPD & Bed occupancy (live state)
+        wards = list(
+            HospitalWard.objects.filter(company=company, is_active=True)
+            .select_related("department")
+            .prefetch_related("beds")
+            .order_by("name")
+        )
+        ward_occupancy = []
+        beds_total = 0
+        beds_occupied = 0
+        for w in wards:
+            all_beds = list(w.beds.all())
+            w_total = len(all_beds)
+            w_occ = sum(1 for b in all_beds if b.status == HospitalBed.STATUS_OCCUPIED)
+            w_avail = sum(1 for b in all_beds if b.status == HospitalBed.STATUS_AVAILABLE)
+            beds_total += w_total
+            beds_occupied += w_occ
+            ward_occupancy.append({
+                "ward_id": w.id,
+                "name": w.name,
+                "ward_type": w.ward_type,
+                "ward_type_label": w.get_ward_type_display(),
+                "department_name": w.department.name if w.department else "",
+                "daily_bed_rate": float(w.daily_bed_rate or 0),
+                "total_beds": w_total,
+                "occupied_beds": w_occ,
+                "available_beds": w_avail,
+                "occupancy_pct": round((w_occ / w_total) * 100.0, 1) if w_total > 0 else 0.0,
+            })
+
+        bed_occupancy_pct = round((beds_occupied / beds_total) * 100.0, 1) if beds_total > 0 else 0.0
+        ipd_admitted_count = HospitalAdmission.objects.filter(
+            company=company, status=HospitalAdmission.STATUS_ADMITTED
+        ).count()
+        pending_lab_orders = HospitalLabOrder.objects.filter(
+            company=company,
+            status__in=[
+                HospitalLabOrder.STATUS_ORDERED,
+                HospitalLabOrder.STATUS_SAMPLE_COLLECTED,
+                HospitalLabOrder.STATUS_IN_PROGRESS,
+            ],
+        ).count()
+        new_patients_today = HospitalPatient.objects.filter(
+            company=company, created_at__date=target_date
+        ).count()
+
+        # Build Unified Chronological Daily Ledger (OPD + Lab + IPD, no double counting)
+        daily_ledger = []
+        total_billed = 0.0
+        total_collected = 0.0
+        total_pending = 0.0
+
+        for a in appts:
+            is_cancelled = a.status in (HospitalAppointment.STATUS_CANCELLED, HospitalAppointment.STATUS_NO_SHOW)
+            fee = 0.0 if is_cancelled else float(a.consultation_fee or 0)
+            is_paid = (a.payment_status == HospitalAppointment.PAYMENT_PAID) and not is_cancelled
+            paid = fee if is_paid else 0.0
+            due = 0.0 if (is_paid or is_cancelled) else fee
+            total_billed += fee
+            total_collected += paid
+            total_pending += due
+            time_sort = a.appointment_time.strftime("%H:%M") if a.appointment_time else (
+                timezone.localtime(a.created_at).strftime("%H:%M") if a.created_at else "00:00"
+            )
+            time_label = _format_time_12h(a.appointment_time) if a.appointment_time else (
+                timezone.localtime(a.created_at).strftime("%I:%M %p").lstrip("0") if a.created_at else "—"
+            )
+            daily_ledger.append({
+                "id": f"opd-{a.id}",
+                "record_type": "opd",
+                "record_id": a.id,
+                "category": "OPD",
+                "time_sort": time_sort,
+                "time_label": time_label,
+                "reference": f"Token #{a.token_number:02d}",
+                "patient_id": a.patient_id,
+                "patient_name": a.patient_name,
+                "patient_mrn": a.patient.mrn if a.patient else "",
+                "patient_phone": a.patient_phone or "",
+                "doctor_or_ward": a.doctor.full_name if a.doctor else (a.department.name if a.department else "OPD"),
+                "service_detail": a.chief_complaint or f"{a.get_visit_type_display()} Consultation",
+                "status": a.status,
+                "status_label": a.get_status_display(),
+                "billed_amount": round(fee, 2),
+                "paid_amount": round(paid, 2),
+                "due_amount": round(due, 2),
+                "payment_status": "paid" if is_paid else ("cancelled" if is_cancelled else "unpaid"),
+            })
+
+        for lo in lab_orders:
+            is_cancelled = lo.status == HospitalLabOrder.STATUS_CANCELLED
+            fee = 0.0 if is_cancelled else float(lo.fee or 0)
+            is_paid = (lo.payment_status == HospitalLabOrder.PAYMENT_PAID) and not is_cancelled
+            paid = fee if is_paid else 0.0
+            due = 0.0 if (is_paid or is_cancelled) else fee
+            total_billed += fee
+            total_collected += paid
+            total_pending += due
+            local_dt = timezone.localtime(lo.created_at) if lo.created_at else None
+            daily_ledger.append({
+                "id": f"lab-{lo.id}",
+                "record_type": "lab",
+                "record_id": lo.id,
+                "category": "Lab",
+                "time_sort": local_dt.strftime("%H:%M") if local_dt else "00:00",
+                "time_label": local_dt.strftime("%I:%M %p").lstrip("0") if local_dt else "—",
+                "reference": lo.order_number,
+                "patient_id": lo.patient_id,
+                "patient_name": lo.patient.full_name if lo.patient else "Lab Patient",
+                "patient_mrn": lo.patient.mrn if lo.patient else "",
+                "patient_phone": lo.patient.phone if lo.patient else "",
+                "doctor_or_ward": lo.doctor.full_name if lo.doctor else "Diagnostics Lab",
+                "service_detail": lo.test_name,
+                "status": lo.status,
+                "status_label": lo.get_status_display(),
+                "billed_amount": round(fee, 2),
+                "paid_amount": round(paid, 2),
+                "due_amount": round(due, 2),
+                "payment_status": "paid" if is_paid else ("cancelled" if is_cancelled else "unpaid"),
+            })
+
+        for adm in ipd_events:
+            is_discharged = adm.status == HospitalAdmission.STATUS_DISCHARGED
+            if is_discharged and float(adm.total_bed_charges or 0) > 0:
+                billed = float(adm.total_bed_charges)
+            else:
+                billed = float(adm.daily_rate or (adm.bed.ward.daily_bed_rate if adm.bed and adm.bed.ward else 0) or 0)
+            paid = billed if is_discharged else 0.0
+            due = 0.0 if is_discharged else billed
+            total_billed += billed
+            total_collected += paid
+            total_pending += due
+            event_dt = adm.discharged_at if (is_discharged and adm.discharged_at) else adm.admitted_at
+            local_dt = timezone.localtime(event_dt) if event_dt else None
+            ward_name = adm.bed.ward.name if (adm.bed and adm.bed.ward) else "Ward"
+            bed_num = adm.bed.bed_number if adm.bed else "Bed"
+            daily_ledger.append({
+                "id": f"ipd-{adm.id}",
+                "record_type": "ipd",
+                "record_id": adm.id,
+                "category": "IPD",
+                "time_sort": local_dt.strftime("%H:%M") if local_dt else "00:00",
+                "time_label": local_dt.strftime("%I:%M %p").lstrip("0") if local_dt else "—",
+                "reference": f"Bed {bed_num}",
+                "patient_id": adm.patient_id,
+                "patient_name": adm.patient_name,
+                "patient_mrn": adm.patient.mrn if adm.patient else "",
+                "patient_phone": adm.patient_phone or "",
+                "doctor_or_ward": f"{ward_name} ({adm.attending_doctor or 'IPD'})",
+                "service_detail": adm.diagnosis or ("Discharged IPD Stay" if is_discharged else "IPD Admission"),
+                "status": adm.status,
+                "status_label": adm.get_status_display(),
+                "billed_amount": round(billed, 2),
+                "paid_amount": round(paid, 2),
+                "due_amount": round(due, 2),
+                "payment_status": "paid" if is_discharged else "unpaid",
+            })
+
+        daily_ledger.sort(key=lambda r: (r["time_sort"], r["id"]))
+        for row in daily_ledger:
+            row.pop("time_sort", None)
+
+        # Live OPD Doctor Floor
+        doctors = list(
+            HospitalDoctor.objects.filter(company=company, is_active=True)
+            .select_related("department")
+            .prefetch_related("schedules")
+            .order_by("full_name")
+        )
+        appts_by_doc = {}
+        for a in appts:
+            if a.doctor_id:
+                appts_by_doc.setdefault(a.doctor_id, []).append(a)
+
+        doctor_floor = []
+        for doc in doctors:
+            d_appts = appts_by_doc.get(doc.id, [])
+            day_scheds = sorted(
+                [s for s in doc.schedules.all() if s.is_active and s.day_of_week == day_code],
+                key=lambda s: s.start_time,
+            )
+            working_hours = ", ".join(
+                f"{_format_time_12h(s.start_time)} - {_format_time_12h(s.end_time)}"
+                for s in day_scheds
+            )
+            d_waiting = sum(
+                1 for a in d_appts if a.status in (HospitalAppointment.STATUS_BOOKED, HospitalAppointment.STATUS_CHECKED_IN)
+            )
+            d_in_consult = sum(1 for a in d_appts if a.status == HospitalAppointment.STATUS_IN_CONSULTATION)
+            d_completed = sum(1 for a in d_appts if a.status == HospitalAppointment.STATUS_COMPLETED)
+            d_billed = sum(
+                float(a.consultation_fee or 0)
+                for a in d_appts
+                if a.status not in (HospitalAppointment.STATUS_CANCELLED, HospitalAppointment.STATUS_NO_SHOW)
+            )
+            d_collected = sum(
+                float(a.consultation_fee or 0)
+                for a in d_appts
+                if a.payment_status == HospitalAppointment.PAYMENT_PAID
+                and a.status not in (HospitalAppointment.STATUS_CANCELLED, HospitalAppointment.STATUS_NO_SHOW)
+            )
+            doctor_floor.append({
+                "doctor_id": doc.id,
+                "full_name": doc.full_name,
+                "specialization": doc.specialization or "",
+                "department_name": doc.department.name if doc.department else "",
+                "room_number": doc.room_number or "",
+                "availability_status": doc.availability_status,
+                "availability_label": doc.get_availability_status_display(),
+                "working_hours": working_hours or "On Call / Flexible",
+                "total_appointments": len([a for a in d_appts if a.status != HospitalAppointment.STATUS_CANCELLED]),
+                "waiting_count": d_waiting,
+                "in_consultation_count": d_in_consult,
+                "completed_count": d_completed,
+                "billed_today": round(d_billed, 2),
+                "collected_today": round(d_collected, 2),
+            })
+        doctor_floor.sort(key=lambda r: (-r["total_appointments"], -r["collected_today"], r["full_name"]))
+
+        return Response({
+            "date": target_date.isoformat(),
+            "today_summary": {
+                "opd_appointments_today": len([a for a in appts if a.status != HospitalAppointment.STATUS_CANCELLED]),
+                "waiting_count": waiting_count,
+                "in_consultation_count": in_consult_count,
+                "completed_count": completed_count,
+                "cancelled_count": cancelled_count,
+                "ipd_admitted_count": ipd_admitted_count,
+                "beds_occupied": beds_occupied,
+                "beds_total": beds_total,
+                "bed_occupancy_pct": bed_occupancy_pct,
+                "pending_lab_orders": pending_lab_orders,
+                "new_patients_today": new_patients_today,
+                "total_billed_today": round(total_billed, 2),
+                "total_collected_today": round(total_collected, 2),
+                "total_pending_today": round(total_pending, 2),
+                "collection_by_method": {
+                    "cash": round(total_collected, 2),
+                    "card": 0.0,
+                    "online": 0.0,
+                },
+            },
+            "doctor_floor": doctor_floor,
+            "ward_occupancy": ward_occupancy,
+            "daily_ledger": daily_ledger,
+            "ledger_totals": {
+                "total_rows": len(daily_ledger),
+                "total_billed": round(total_billed, 2),
+                "total_collected": round(total_collected, 2),
+                "total_pending": round(total_pending, 2),
+            },
+        }, status=200)
+
+
+class HospitalReportsAPIView(HospitalBaseAPIView):
+    """
+    GET /api/operations/hospital/reports/?period=7d|30d|90d
+    Dedicated Historical Financial & Clinical Analytics endpoint (strictly tenant-isolated).
+    """
+
+    def get(self, request):
+        company = self._get_company(request)
+        if not company:
+            return Response({"detail": "No company associated with this account."}, status=403)
+
+        raw_period = str(request.query_params.get("period") or "30d").strip().lower()
+        period_map = {"7d": 7, "30d": 30, "90d": 90}
+        if raw_period not in period_map:
+            raw_period = "30d"
+        days = period_map[raw_period]
+
+        end_date = timezone.localdate()
+        start_date = end_date - timedelta(days=days - 1)
+
+        appts = list(
+            HospitalAppointment.objects.filter(
+                company=company,
+                appointment_date__gte=start_date,
+                appointment_date__lte=end_date,
+            )
+            .exclude(status__in=[HospitalAppointment.STATUS_CANCELLED, HospitalAppointment.STATUS_NO_SHOW])
+            .select_related("doctor", "doctor__department", "department")
+        )
+        lab_orders = list(
+            HospitalLabOrder.objects.filter(
+                company=company,
+                created_at__date__gte=start_date,
+                created_at__date__lte=end_date,
+            )
+            .exclude(status=HospitalLabOrder.STATUS_CANCELLED)
+            .select_related("doctor", "doctor__department")
+        )
+        admissions = list(
+            HospitalAdmission.objects.filter(
+                company=company,
+                admitted_at__date__gte=start_date,
+                admitted_at__date__lte=end_date,
+            ).select_related("bed", "bed__ward")
+        )
+
+        # Daily trend map
+        daily_map = {}
+        for offset in range(days):
+            d_obj = start_date + timedelta(days=offset)
+            daily_map[d_obj.isoformat()] = {
+                "date": d_obj.isoformat(),
+                "label": d_obj.strftime("%d %b"),
+                "billed": 0.0,
+                "collected": 0.0,
+                "opd_count": 0,
+                "ipd_count": 0,
+                "lab_count": 0,
+            }
+
+        opd_billed = 0.0
+        opd_collected = 0.0
+        dept_map = {}
+        doc_map = {}
+        source_counts = {
+            HospitalAppointment.SOURCE_WALK_IN: 0,
+            HospitalAppointment.SOURCE_PHONE: 0,
+            HospitalAppointment.SOURCE_WHATSAPP_AI: 0,
+            HospitalAppointment.SOURCE_WEB_VOICE_AI: 0,
+        }
+
+        for a in appts:
+            fee = float(a.consultation_fee or 0)
+            paid = fee if a.payment_status == HospitalAppointment.PAYMENT_PAID else 0.0
+            opd_billed += fee
+            opd_collected += paid
+            source_counts[a.booking_source] = source_counts.get(a.booking_source, 0) + 1
+
+            d_iso = a.appointment_date.isoformat() if a.appointment_date else ""
+            if d_iso in daily_map:
+                daily_map[d_iso]["billed"] = round(daily_map[d_iso]["billed"] + fee, 2)
+                daily_map[d_iso]["collected"] = round(daily_map[d_iso]["collected"] + paid, 2)
+                daily_map[d_iso]["opd_count"] += 1
+
+            dept_name = (
+                a.department.name if a.department else (a.doctor.department.name if a.doctor and a.doctor.department else "General OPD")
+            )
+            d_entry = dept_map.setdefault(dept_name, {
+                "department_name": dept_name,
+                "opd_visits": 0,
+                "completed_visits": 0,
+                "billed": 0.0,
+                "collected": 0.0,
+            })
+            d_entry["opd_visits"] += 1
+            if a.status == HospitalAppointment.STATUS_COMPLETED:
+                d_entry["completed_visits"] += 1
+            d_entry["billed"] = round(d_entry["billed"] + fee, 2)
+            d_entry["collected"] = round(d_entry["collected"] + paid, 2)
+
+            if a.doctor_id:
+                doc_entry = doc_map.setdefault(a.doctor_id, {
+                    "doctor_id": a.doctor_id,
+                    "full_name": a.doctor.full_name,
+                    "specialization": a.doctor.specialization or "",
+                    "department_name": dept_name,
+                    "total_visits": 0,
+                    "completed_visits": 0,
+                    "billed": 0.0,
+                    "collected": 0.0,
+                })
+                doc_entry["total_visits"] += 1
+                if a.status == HospitalAppointment.STATUS_COMPLETED:
+                    doc_entry["completed_visits"] += 1
+                doc_entry["billed"] = round(doc_entry["billed"] + fee, 2)
+                doc_entry["collected"] = round(doc_entry["collected"] + paid, 2)
+
+        lab_billed = 0.0
+        lab_collected = 0.0
+        for lo in lab_orders:
+            fee = float(lo.fee or 0)
+            paid = fee if lo.payment_status == HospitalLabOrder.PAYMENT_PAID else 0.0
+            lab_billed += fee
+            lab_collected += paid
+            d_iso = timezone.localdate(lo.created_at).isoformat() if lo.created_at else ""
+            if d_iso in daily_map:
+                daily_map[d_iso]["billed"] = round(daily_map[d_iso]["billed"] + fee, 2)
+                daily_map[d_iso]["collected"] = round(daily_map[d_iso]["collected"] + paid, 2)
+                daily_map[d_iso]["lab_count"] += 1
+
+        ipd_billed = 0.0
+        ipd_collected = 0.0
+        for adm in admissions:
+            is_discharged = adm.status == HospitalAdmission.STATUS_DISCHARGED
+            if is_discharged and float(adm.total_bed_charges or 0) > 0:
+                billed = float(adm.total_bed_charges)
+            else:
+                billed = float(adm.daily_rate or (adm.bed.ward.daily_bed_rate if adm.bed and adm.bed.ward else 0) or 0)
+            paid = billed if is_discharged else 0.0
+            ipd_billed += billed
+            ipd_collected += paid
+            d_iso = timezone.localdate(adm.admitted_at).isoformat() if adm.admitted_at else ""
+            if d_iso in daily_map:
+                daily_map[d_iso]["billed"] = round(daily_map[d_iso]["billed"] + billed, 2)
+                daily_map[d_iso]["collected"] = round(daily_map[d_iso]["collected"] + paid, 2)
+                daily_map[d_iso]["ipd_count"] += 1
+
+        gross_billed = round(opd_billed + ipd_billed + lab_billed, 2)
+        total_collected = round(opd_collected + ipd_collected + lab_collected, 2)
+        pending_dues = round(max(0.0, gross_billed - total_collected), 2)
+        collection_rate_pct = round((total_collected / gross_billed) * 100.0, 1) if gross_billed > 0 else 0.0
+        total_billable_events = len(appts) + len(admissions) + len(lab_orders)
+        avg_bill_value = round(gross_billed / total_billable_events, 2) if total_billable_events > 0 else 0.0
+
+        total_src = sum(source_counts.values())
+        source_labels = {
+            HospitalAppointment.SOURCE_WALK_IN: "Walk-in",
+            HospitalAppointment.SOURCE_PHONE: "Phone",
+            HospitalAppointment.SOURCE_WHATSAPP_AI: "WhatsApp AI",
+            HospitalAppointment.SOURCE_WEB_VOICE_AI: "Web Voice AI",
+        }
+        booking_sources = [
+            {
+                "source": k,
+                "label": source_labels.get(k, k),
+                "count": source_counts.get(k, 0),
+                "pct": round((source_counts.get(k, 0) / total_src) * 100.0, 1) if total_src > 0 else 0.0,
+            }
+            for k in (
+                HospitalAppointment.SOURCE_WALK_IN,
+                HospitalAppointment.SOURCE_PHONE,
+                HospitalAppointment.SOURCE_WHATSAPP_AI,
+                HospitalAppointment.SOURCE_WEB_VOICE_AI,
+            )
+        ]
+
+        return Response({
+            "period": raw_period,
+            "days": days,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "financial_summary": {
+                "gross_billed": gross_billed,
+                "total_collected": total_collected,
+                "pending_dues": pending_dues,
+                "collection_rate_pct": collection_rate_pct,
+                "total_opd_visits": len(appts),
+                "total_ipd_admissions": len(admissions),
+                "total_lab_orders": len(lab_orders),
+                "average_bill_value": avg_bill_value,
+            },
+            "daily_trend": [daily_map[k] for k in sorted(daily_map.keys())],
+            "revenue_by_category": [
+                {
+                    "category": "OPD",
+                    "count": len(appts),
+                    "billed": round(opd_billed, 2),
+                    "collected": round(opd_collected, 2),
+                },
+                {
+                    "category": "IPD",
+                    "count": len(admissions),
+                    "billed": round(ipd_billed, 2),
+                    "collected": round(ipd_collected, 2),
+                },
+                {
+                    "category": "Lab",
+                    "count": len(lab_orders),
+                    "billed": round(lab_billed, 2),
+                    "collected": round(lab_collected, 2),
+                },
+            ],
+            "payment_methods": [
+                {
+                    "method": "Cash / Counter",
+                    "amount": total_collected,
+                    "pct": 100.0 if total_collected > 0 else 0.0,
+                },
+                {"method": "Card", "amount": 0.0, "pct": 0.0},
+                {"method": "Online", "amount": 0.0, "pct": 0.0},
+            ],
+            "booking_sources": booking_sources,
+            "department_performance": sorted(
+                dept_map.values(),
+                key=lambda x: (-x["billed"], -x["opd_visits"], x["department_name"]),
+            ),
+            "doctor_performance": sorted(
+                doc_map.values(),
+                key=lambda x: (-x["billed"], -x["total_visits"], x["full_name"]),
+            ),
         }, status=200)
