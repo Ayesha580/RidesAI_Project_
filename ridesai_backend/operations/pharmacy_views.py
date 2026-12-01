@@ -1426,3 +1426,203 @@ class PharmacyDashboardSummaryAPIView(PharmacyBaseAPIView):
             "low_stock_alerts": low_stock_alerts[:5],
             "expiring_soon_alerts": expiring_soon_alerts[:5],
         }, status=200)
+
+
+class PharmacyReportsAPIView(PharmacyBaseAPIView):
+    """GET /api/operations/pharmacy/reports/?period=7d|30d|90d"""
+
+    def get(self, request):
+        company = self._get_company(request)
+        if not company:
+            return Response({"detail": "No company associated with this account."}, status=403)
+
+        period = str(request.query_params.get("period") or "30d").strip().lower()
+        today = timezone.localdate()
+        if period == "7d":
+            days_count = 7
+        elif period == "90d":
+            days_count = 90
+        else:
+            period = "30d"
+            days_count = 30
+
+        start_date = today - timedelta(days=days_count - 1)
+        soon_cutoff = today + timedelta(days=30)
+
+        valid_orders = list(
+            PharmacyOrder.objects.filter(
+                company=company,
+                created_at__date__gte=start_date,
+                created_at__date__lte=today,
+            )
+            .exclude(status__in=[PharmacyOrder.STATUS_CANCELLED, PharmacyOrder.STATUS_RX_REJECTED])
+            .prefetch_related("items__medicine", "items__batch")
+        )
+
+        # Fallback batch cost map per medicine_id when item.batch is null
+        med_cost_map = {}
+        for b in PharmacyBatch.objects.filter(company=company, cost_price__gt=0).order_by("expiry_date", "id"):
+            if b.medicine_id not in med_cost_map:
+                med_cost_map[b.medicine_id] = b.cost_price
+
+        gross_revenue = Decimal("0.00")
+        estimated_cogs = Decimal("0.00")
+        paid_orders = 0
+        paid_revenue = Decimal("0.00")
+        unpaid_orders = 0
+        unpaid_revenue = Decimal("0.00")
+
+        cat_labels = dict(PharmacyMedicine.CATEGORY_CHOICES)
+        src_labels = dict(PharmacyOrder.SOURCE_CHOICES)
+
+        cat_agg = {}
+        src_agg = {
+            k: {"source": k, "label": src_labels.get(k, k), "orders": 0, "revenue": Decimal("0.00")}
+            for k in (
+                PharmacyOrder.SRC_POS,
+                PharmacyOrder.SRC_WHATSAPP,
+                PharmacyOrder.SRC_WEB_AGENT,
+                PharmacyOrder.SRC_DASHBOARD,
+            )
+        }
+        med_agg = {}
+
+        for o in valid_orders:
+            amt = o.total_amount or Decimal("0.00")
+            gross_revenue += amt
+            if o.payment_status == PharmacyOrder.PAYMENT_PAID:
+                paid_orders += 1
+                paid_revenue += amt
+            else:
+                unpaid_orders += 1
+                unpaid_revenue += amt
+
+            s_key = o.source if o.source in src_agg else PharmacyOrder.SRC_DASHBOARD
+            src_agg[s_key]["orders"] += 1
+            src_agg[s_key]["revenue"] += amt
+
+            for it in o.items.all():
+                qty = int(it.quantity or 0)
+                line_rev = it.line_total or Decimal("0.00")
+                unit_cost = Decimal("0.00")
+                if it.batch and it.batch.cost_price and it.batch.cost_price > 0:
+                    unit_cost = it.batch.cost_price
+                elif it.medicine_id in med_cost_map:
+                    unit_cost = med_cost_map[it.medicine_id]
+                estimated_cogs += unit_cost * Decimal(qty)
+
+                cat_key = it.medicine.category if it.medicine else "other"
+                if cat_key not in cat_agg:
+                    cat_agg[cat_key] = {
+                        "category": cat_key,
+                        "label": cat_labels.get(cat_key, cat_key.title()),
+                        "units_sold": 0,
+                        "revenue": Decimal("0.00"),
+                    }
+                cat_agg[cat_key]["units_sold"] += qty
+                cat_agg[cat_key]["revenue"] += line_rev
+
+                m_key = it.medicine_id or it.medicine_name
+                if m_key not in med_agg:
+                    med_agg[m_key] = {
+                        "medicine_id": it.medicine_id,
+                        "medicine_name": it.medicine_name,
+                        "category": cat_labels.get(cat_key, cat_key.title()),
+                        "quantity_sold": 0,
+                        "revenue": Decimal("0.00"),
+                    }
+                med_agg[m_key]["quantity_sold"] += qty
+                med_agg[m_key]["revenue"] += line_rev
+
+        total_orders = len(valid_orders)
+        avg_order_value = (gross_revenue / Decimal(total_orders)) if total_orders > 0 else Decimal("0.00")
+        estimated_profit = gross_revenue - estimated_cogs
+
+        # Expiry Risk Report (batches expiring within 30 days with stock > 0)
+        exp_batches = (
+            PharmacyBatch.objects.filter(
+                company=company,
+                quantity_available__gt=0,
+                expiry_date__gte=today,
+                expiry_date__lte=soon_cutoff,
+            )
+            .select_related("medicine")
+            .order_by("expiry_date", "id")
+        )
+        expiry_risk_report = []
+        expiry_risk_value = Decimal("0.00")
+        for b in exp_batches:
+            unit_ret = b.retail_price if (b.retail_price and b.retail_price > 0) else (b.medicine.unit_price or Decimal("0.00"))
+            val_at_risk = (unit_ret * Decimal(b.quantity_available)).quantize(Decimal("0.01"))
+            expiry_risk_value += val_at_risk
+            expiry_risk_report.append({
+                "id": b.id,
+                "medicine_id": b.medicine_id,
+                "medicine_name": b.medicine.brand_name,
+                "sku": b.medicine.sku,
+                "batch_number": b.batch_number,
+                "expiry_date": b.expiry_date.isoformat(),
+                "days_left": (b.expiry_date - today).days,
+                "quantity_available": int(b.quantity_available),
+                "retail_price": float(unit_ret),
+                "value_at_risk": float(val_at_risk),
+            })
+
+        sales_by_category = sorted(
+            [
+                {
+                    "category": v["category"],
+                    "label": v["label"],
+                    "units_sold": v["units_sold"],
+                    "revenue": float(v["revenue"].quantize(Decimal("0.01"))),
+                }
+                for v in cat_agg.values()
+            ],
+            key=lambda x: (-x["revenue"], -x["units_sold"]),
+        )
+        sales_by_source = [
+            {
+                "source": v["source"],
+                "label": v["label"],
+                "orders": v["orders"],
+                "revenue": float(v["revenue"].quantize(Decimal("0.01"))),
+            }
+            for v in src_agg.values()
+        ]
+        top_selling_medicines = sorted(
+            [
+                {
+                    "medicine_id": v["medicine_id"],
+                    "medicine_name": v["medicine_name"],
+                    "category": v["category"],
+                    "quantity_sold": v["quantity_sold"],
+                    "revenue": float(v["revenue"].quantize(Decimal("0.01"))),
+                }
+                for v in med_agg.values()
+            ],
+            key=lambda x: (-x["revenue"], -x["quantity_sold"]),
+        )[:10]
+
+        return Response({
+            "period": period,
+            "start_date": start_date.isoformat(),
+            "end_date": today.isoformat(),
+            "financial_summary": {
+                "gross_revenue": float(gross_revenue.quantize(Decimal("0.01"))),
+                "estimated_cogs": float(estimated_cogs.quantize(Decimal("0.01"))),
+                "estimated_profit": float(estimated_profit.quantize(Decimal("0.01"))),
+                "average_order_value": float(avg_order_value.quantize(Decimal("0.01"))),
+                "total_orders": total_orders,
+                "expiry_risk_value": float(expiry_risk_value.quantize(Decimal("0.01"))),
+                "paid_vs_unpaid": {
+                    "paid_orders": paid_orders,
+                    "paid_revenue": float(paid_revenue.quantize(Decimal("0.01"))),
+                    "unpaid_orders": unpaid_orders,
+                    "unpaid_revenue": float(unpaid_revenue.quantize(Decimal("0.01"))),
+                },
+            },
+            "sales_by_category": sales_by_category,
+            "sales_by_source": sales_by_source,
+            "top_selling_medicines": top_selling_medicines,
+            "expiry_risk_report": expiry_risk_report,
+        }, status=200)

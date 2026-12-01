@@ -54,7 +54,7 @@ import PharmacyInventory from "./operations/PharmacyInventory";
 import PharmacyOrdersPOS from "./operations/PharmacyOrdersPOS";
 import PharmacyRxQueue from "./operations/PharmacyRxQueue";
 import PharmacyCustomers from "./operations/PharmacyCustomers";
-import PharmacyDashboard from "./operations/PharmacyDashboard";
+import PharmacyReports from "./operations/PharmacyReports";
 import ClinicAppointments from "./operations/ClinicAppointments";
 import ClinicDoctors from "./operations/ClinicDoctors";
 import ClinicPatients from "./operations/ClinicPatients";
@@ -130,7 +130,7 @@ function OwnerModulePage() {
   }
   if (moduleKey === "reports") {
     if (isHospitalUser(user)) return <HospitalReports />;
-    if (isPharmacyUser(user)) return <PharmacyDashboard title="Pharmacy Reports & Analytics" />;
+    if (isPharmacyUser(user)) return <PharmacyReports />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics /> : <AnalyticsReports />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan />;
@@ -193,7 +193,7 @@ function StaffModulePage() {
   }
   if (moduleKey === "reports") {
     if (isHospitalUser(user)) return <HospitalReports staff />;
-    if (isPharmacyUser(user)) return <PharmacyDashboard staff title="Pharmacy Reports & Analytics" />;
+    if (isPharmacyUser(user)) return <PharmacyReports staff />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics staff /> : <AnalyticsReports staff />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan staff />;
