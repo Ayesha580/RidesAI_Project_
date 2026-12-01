@@ -102,6 +102,45 @@ export const clinicApi = {
   getAppointments: (params = {}) => api.get("/clinic/appointments/", { params }),
   createAppointment: (data) => api.post("/clinic/appointments/", data),
   updateAppointmentStatus: (id, data) => api.patch(`/clinic/appointments/${id}/status/`, data),
+  // Clinic Vertical Phase 1 (/api/operations/clinic/)
+  getDashboardLedger: (date) =>
+    api.get("/operations/clinic/dashboard-ledger/", { params: date ? { date } : {} }),
+  getReports: (period = "30d") =>
+    api.get("/operations/clinic/reports/", { params: { period } }),
+  listDoctors: (params = {}) => api.get("/operations/clinic/doctors/", { params }),
+  getDoctor: (id) => api.get(`/operations/clinic/doctors/${id}/`),
+  getDoctorSlots: (doctorId, date) =>
+    api.get(`/operations/clinic/doctors/${doctorId}/slots/`, { params: date ? { date } : {} }),
+  addDoctor: (data) => api.post("/operations/clinic/doctors/", data),
+  patchDoctor: (id, data) => api.patch(`/operations/clinic/doctors/${id}/`, data),
+  removeDoctor: (id) => api.delete(`/operations/clinic/doctors/${id}/`),
+  listServices: (params = {}) => api.get("/operations/clinic/services/", { params }),
+  addService: (data) => api.post("/operations/clinic/services/", data),
+  patchService: (id, data) => api.patch(`/operations/clinic/services/${id}/`, data),
+  removeService: (id) => api.delete(`/operations/clinic/services/${id}/`),
+  listAppointments: (params = {}) => api.get("/operations/clinic/appointments/", { params }),
+  getAppointment: (id) => api.get(`/operations/clinic/appointments/${id}/`),
+  bookAppointment: (data) => api.post("/operations/clinic/appointments/", data),
+  patchAppointment: (id, data) => api.patch(`/operations/clinic/appointments/${id}/`, data),
+  removeAppointment: (id) => api.delete(`/operations/clinic/appointments/${id}/`),
+  getQueueSummary: (date) =>
+    api.get("/operations/clinic/queue-summary/", { params: date ? { date } : {} }),
+  // Clinic Vertical Phase 2: Patients 360, Prescriptions & Billing/Invoices
+  listPatients: (params = {}) => api.get("/operations/clinic/patients/", { params }),
+  getPatient360: (id) => api.get(`/operations/clinic/patients/${id}/`),
+  addPatient: (data) => api.post("/operations/clinic/patients/", data),
+  patchPatient: (id, data) => api.patch(`/operations/clinic/patients/${id}/`, data),
+  removePatient: (id) => api.delete(`/operations/clinic/patients/${id}/`),
+  listPrescriptions: (params = {}) => api.get("/operations/clinic/prescriptions/", { params }),
+  getPrescription: (id) => api.get(`/operations/clinic/prescriptions/${id}/`),
+  addPrescription: (data) => api.post("/operations/clinic/prescriptions/", data),
+  patchPrescription: (id, data) => api.patch(`/operations/clinic/prescriptions/${id}/`, data),
+  removePrescription: (id) => api.delete(`/operations/clinic/prescriptions/${id}/`),
+  listInvoices: (params = {}) => api.get("/operations/clinic/invoices/", { params }),
+  getInvoice: (id) => api.get(`/operations/clinic/invoices/${id}/`),
+  addInvoice: (data) => api.post("/operations/clinic/invoices/", data),
+  patchInvoice: (id, data) => api.patch(`/operations/clinic/invoices/${id}/`, data),
+  removeInvoice: (id) => api.delete(`/operations/clinic/invoices/${id}/`),
 };
 
 export const retailApi = {

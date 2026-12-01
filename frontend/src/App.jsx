@@ -56,8 +56,12 @@ import PharmacyRxQueue from "./operations/PharmacyRxQueue";
 import PharmacyCustomers from "./operations/PharmacyCustomers";
 import PharmacyReports from "./operations/PharmacyReports";
 import ClinicAppointments from "./operations/ClinicAppointments";
+import ClinicBilling from "./operations/ClinicBilling";
 import ClinicDoctors from "./operations/ClinicDoctors";
+import ClinicDoctorsServices from "./operations/ClinicDoctorsServices";
 import ClinicPatients from "./operations/ClinicPatients";
+import ClinicPrescriptions from "./operations/ClinicPrescriptions";
+import ClinicReports from "./operations/ClinicReports";
 import HospitalDashboard from "./operations/HospitalDashboard";
 import HospitalDepartmentsWards from "./operations/HospitalDepartmentsWards";
 import HospitalDoctorsDirectory from "./operations/HospitalDoctorsDirectory";
@@ -106,6 +110,13 @@ function isPharmacyUser(user) {
   return ["pharmacy", "pharma", "chemist"].some((h) => t.includes(h) || l.includes(h));
 }
 
+function isClinicUser(user) {
+  if (isHospitalUser(user)) return false;
+  const t = String(user?.business_type || "").toLowerCase();
+  const l = String(user?.business_label || "").toLowerCase();
+  return ["clinic", "polyclinic", "dental", "physio"].some((h) => t.includes(h) || l.includes(h));
+}
+
 function OwnerModulePage() {
   const { user } = useAuth();
   const { moduleKey } = useParams();
@@ -121,7 +132,11 @@ function OwnerModulePage() {
   if (moduleKey === "calls") return <CallsDashboard />;
   if (moduleKey === "prescriptions") {
     if (isHospitalUser(user)) return <HospitalPrescriptions />;
-    return isPharmacyUser(user) ? <PharmacyRxQueue /> : <PharmacyPrescriptions />;
+    if (isPharmacyUser(user)) return <PharmacyRxQueue />;
+    return isClinicUser(user) ? <ClinicPrescriptions /> : <PharmacyPrescriptions />;
+  }
+  if ((moduleKey === "billing" || moduleKey === "invoices") && isClinicUser(user)) {
+    return <ClinicBilling />;
   }
   if (moduleKey === "expiry_tracking") return <PharmacyBatches />;
   if (moduleKey === "departments") return <HospitalDepartmentsWards />;
@@ -131,6 +146,7 @@ function OwnerModulePage() {
   if (moduleKey === "reports") {
     if (isHospitalUser(user)) return <HospitalReports />;
     if (isPharmacyUser(user)) return <PharmacyReports />;
+    if (isClinicUser(user)) return <ClinicReports />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics /> : <AnalyticsReports />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan />;
@@ -141,7 +157,11 @@ function OwnerModulePage() {
     return isHospitalUser(user) ? <HospitalAppointments /> : <ClinicAppointments />;
   }
   if (moduleKey === "doctors") {
-    return isHospitalUser(user) ? <HospitalDoctorsDirectory /> : <ClinicDoctors />;
+    if (isHospitalUser(user)) return <HospitalDoctorsDirectory />;
+    return isClinicUser(user) ? <ClinicDoctorsServices /> : <ClinicDoctors />;
+  }
+  if (moduleKey === "services" && isClinicUser(user)) {
+    return <ClinicDoctorsServices defaultTab="services" />;
   }
   if (moduleKey === "patients") {
     return isHospitalUser(user) ? <HospitalPatients /> : <ClinicPatients />;
@@ -184,7 +204,11 @@ function StaffModulePage() {
   if (moduleKey === "my_deliveries") return <RiderDeliveries />;
   if (moduleKey === "prescriptions") {
     if (isHospitalUser(user)) return <HospitalPrescriptions staff />;
-    return isPharmacyUser(user) ? <PharmacyRxQueue staff /> : <PharmacyPrescriptions staff />;
+    if (isPharmacyUser(user)) return <PharmacyRxQueue staff />;
+    return isClinicUser(user) ? <ClinicPrescriptions staff /> : <PharmacyPrescriptions staff />;
+  }
+  if ((moduleKey === "billing" || moduleKey === "invoices") && isClinicUser(user)) {
+    return <ClinicBilling staff />;
   }
   if (moduleKey === "expiry_tracking") return <PharmacyBatches staff />;
   if (moduleKey === "departments") return <HospitalDepartmentsWards staff />;
@@ -194,6 +218,7 @@ function StaffModulePage() {
   if (moduleKey === "reports") {
     if (isHospitalUser(user)) return <HospitalReports staff />;
     if (isPharmacyUser(user)) return <PharmacyReports staff />;
+    if (isClinicUser(user)) return <ClinicReports staff />;
     return isRestaurantUser(user) ? <RestaurantReportsAnalytics staff /> : <AnalyticsReports staff />;
   }
   if (moduleKey === "tables") return <TablesFloorPlan staff />;
@@ -204,7 +229,11 @@ function StaffModulePage() {
     return isHospitalUser(user) ? <HospitalAppointments staff /> : <ClinicAppointments staff />;
   }
   if (moduleKey === "doctors") {
-    return isHospitalUser(user) ? <HospitalDoctorsDirectory staff /> : <ClinicDoctors staff />;
+    if (isHospitalUser(user)) return <HospitalDoctorsDirectory staff />;
+    return isClinicUser(user) ? <ClinicDoctorsServices staff /> : <ClinicDoctors staff />;
+  }
+  if (moduleKey === "services" && isClinicUser(user)) {
+    return <ClinicDoctorsServices staff defaultTab="services" />;
   }
   if (moduleKey === "patients") {
     return isHospitalUser(user) ? <HospitalPatients staff /> : <ClinicPatients staff />;

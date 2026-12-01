@@ -37,6 +37,7 @@ MODULES = {
     "doctors": "Doctors Directory",
     "patients": "Patients",
     "lab_tests": "Lab Tests",
+    "billing": "Billing & Invoices",
 }
 
 COMMON = ["pos", "reports", "attendance"]
@@ -104,15 +105,14 @@ BUSINESS_TYPES = {
     },
     "clinic": {
         "label": "Clinic",
-        "keywords": ["clinic", "doctor", "dental", "lab"],
-        "modules": ["orders", "appointments", "doctors", "patients", "prescriptions", "lab_tests",
-                    "inventory", "expenses"],
-        "owner_menu": ["orders", "appointments", "doctors", "patients", "prescriptions", "lab_tests",
-                       "inventory", "reports"],
+        "keywords": ["clinic", "polyclinic", "doctor", "dental", "physio"],
+        "modules": ["appointments", "doctors", "services", "patients", "prescriptions",
+                    "billing", "lab_tests", "orders", "inventory", "expenses"],
+        "owner_menu": ["appointments", "doctors", "services", "patients", "prescriptions", "billing", "reports"],
         "templates": {
             "Doctor": ["appointments", "patients", "prescriptions", "lab_tests"],
-            "Receptionist": ["orders", "appointments", "doctors", "patients", "pos"],
-            "Manager": ["orders", "reports", "expenses", "attendance", "appointments", "doctors"],
+            "Receptionist": ["appointments", "doctors", "services", "patients", "billing", "pos"],
+            "Manager": ["reports", "expenses", "attendance", "appointments", "doctors", "services", "billing"],
         },
     },
     "retail": {
