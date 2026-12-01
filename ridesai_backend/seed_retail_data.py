@@ -1,346 +1,460 @@
+"""
+Idempotent Demo Seeder for Retail Vertical: UrbanThread & Tech Retail.
+Run: python ridesai_backend/seed_retail_data.py
+"""
+
 import os
 import sys
+from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 
-# Setup Django environment
-sys.path.insert(0, os.path.dirname(__file__))
+BASE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE_DIR))
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+
 import django
+
 django.setup()
 
-from django.contrib.auth import get_user_model
-from companies.models import (
-    Company,
-    CatalogCategory,
-    CatalogItem,
-    Inventory,
-    ServiceArea,
-    BusinessKnowledge,
+from django.utils import timezone
+from accounts.models import User
+from companies.models import Company
+from operations.models import (
+    RetailCustomer,
+    RetailOrder,
+    RetailOrderItem,
+    RetailProduct,
+    RetailReturn,
+    RetailVariant,
 )
-from operations.models import Order, OrderItem, ReturnRequest, OrderEvent
-from accounts.models import StaffRole
+from operations.retail_views import _sync_product_variant_stock
 
-User = get_user_model()
+DEMO_EMAIL = "owner@urbanthreadretail.pk"
+DEMO_USERNAME = "urbanthread_owner"
+DEMO_PASSWORD = "Retail123!"
+DEMO_COMPANY_NAME = "UrbanThread & Tech Retail"
 
 
 def seed():
-    print("=== Seeding UrbanMart Retail Test Data ===")
+    now = timezone.now()
 
-    # 1. Company Creation & Activation
-    company = Company.objects.filter(name__icontains="UrbanMart").first()
-    if not company:
-        company = Company.objects.create(
-            name="UrbanMart Retail",
-            business_type="retail",
-            address="D-Ground, Peoples Colony No. 1, Faisalabad",
-            email="info@urbanmart.pk",
-            phone="03007654321",
-            status="active",
-            is_approved=True,
-            subscription_status="active",
-            is_manual_override=True,
-            agent_enabled=True,
-            is_calling_enabled=True,
-            whatsapp_instance_name="urbanmart_retail_inst",
-            whatsapp_connection_status="connected",
-            agent_greeting="Welcome to UrbanMart Retail! How can I assist you today with electronics and lifestyle shopping?",
-            currency_symbol="Rs.",
-        )
-        print("Created new UrbanMart Retail company.")
-    else:
-        company.business_type = "retail"
-        company.status = "active"
-        company.is_approved = True
-        company.subscription_status = "active"
-        company.is_manual_override = True
-        company.agent_enabled = True
-        company.is_calling_enabled = True
-        company.whatsapp_instance_name = "urbanmart_retail_inst"
-        company.whatsapp_connection_status = "connected"
-        company.currency_symbol = "Rs."
-        company.save()
-        print(f"Found and updated UrbanMart Retail (ID: {company.id}).")
-
-    # Service Delivery Area for Faisalabad (Rs. 150)
-    ServiceArea.objects.get_or_create(
-        company=company,
-        name="Faisalabad City Zone",
+    company, created = Company.objects.get_or_create(
+        name=DEMO_COMPANY_NAME,
         defaults={
-            "area_type": "city",
-            "city": "Faisalabad",
-            "country": "Pakistan",
-            "delivery_fee": Decimal("150.00"),
+            "business_type": "retail",
+            "status": Company.STATUS_ACTIVE,
+            "payment_status": Company.PAYMENT_OK,
+            "subscription_status": Company.SUBSCRIPTION_ACTIVE,
+            "is_manual_override": True,
+            "is_approved": True,
+            "agent_enabled": True,
+            "phone": "+92-300-4449900",
+            "address": "Shop 14, Gulberg Galleria, Main Boulevard, Lahore",
+        },
+    )
+    if not created:
+        company.business_type = "retail"
+        company.status = Company.STATUS_ACTIVE
+        company.payment_status = Company.PAYMENT_OK
+        company.subscription_status = Company.SUBSCRIPTION_ACTIVE
+        company.is_manual_override = True
+        company.is_approved = True
+        company.agent_enabled = True
+        company.save()
+
+    owner, user_created = User.objects.get_or_create(
+        email=DEMO_EMAIL,
+        defaults={
+            "username": DEMO_USERNAME,
+            "first_name": "Hamza",
+            "last_name": "Malik",
+            "role": User.ROLE_OWNER,
+            "company": company,
             "is_active": True,
         },
     )
+    if user_created:
+        owner.set_password(DEMO_PASSWORD)
+        owner.save()
+    else:
+        owner.company = company
+        owner.role = User.ROLE_OWNER
+        owner.is_active = True
+        owner.set_password(DEMO_PASSWORD)
+        owner.save()
 
-    # 2. Staff Roles & Users
-    # Role: Packer
-    packer_role, _ = StaffRole.objects.get_or_create(
-        company=company,
-        name="Packer",
-        defaults={
-            "modules": ["fulfillment", "orders"],
-            "permissions": ["orders.view", "orders.update_status"],
-        },
-    )
-    packer_role.modules = ["fulfillment", "orders"]
-    packer_role.permissions = ["orders.view", "orders.update_status"]
-    packer_role.is_active = True
-    packer_role.save()
-
-    # Owner: owner@urbanmart.pk
-    owner, _ = User.objects.get_or_create(
-        email="owner@urbanmart.pk",
-        defaults={
-            "username": "owner@urbanmart.pk",
-            "company": company,
-            "role": User.ROLE_OWNER,
-            "email_verified": True,
-        },
-    )
-    owner.company = company
-    owner.role = User.ROLE_OWNER
-    owner.email_verified = True
-    owner.is_active = True
-    owner.set_password("Password123!")
-    owner.save()
-    print("Configured Owner: owner@urbanmart.pk")
-
-    # Packer: packer@urbanmart.pk
-    packer, _ = User.objects.get_or_create(
-        email="packer@urbanmart.pk",
-        defaults={
-            "username": "packer@urbanmart.pk",
-            "company": company,
-            "role": User.ROLE_STAFF,
-            "staff_role": packer_role,
-            "email_verified": True,
-        },
-    )
-    packer.company = company
-    packer.role = User.ROLE_STAFF
-    packer.staff_role = packer_role
-    packer.is_active = True
-    packer.email_verified = True
-    packer.set_password("Password123!")
-    packer.save()
-    print("Configured Packer: packer@urbanmart.pk")
-
-    # Rider: rider@urbanmart.pk
-    rider, _ = User.objects.get_or_create(
-        email="rider@urbanmart.pk",
-        defaults={
-            "username": "rider@urbanmart.pk",
-            "company": company,
-            "role": User.ROLE_RIDER,
-            "email_verified": True,
-        },
-    )
-    rider.company = company
-    rider.role = User.ROLE_RIDER
-    rider.modules = ["my_deliveries"]
-    rider.email_verified = True
-    rider.set_password("Password123!")
-    rider.save()
-    print("Configured Rider: rider@urbanmart.pk")
-
-    # 3. Categories & Catalog Items
-    electronics_cat, _ = CatalogCategory.objects.get_or_create(
-        company=company,
-        name="Electronics & Gadgets",
-        defaults={"description": "Audio, chargers, smart wearables"},
-    )
-    accessories_cat, _ = CatalogCategory.objects.get_or_create(
-        company=company,
-        name="Accessories & Bags",
-        defaults={"description": "Bags, backpacks, and daily carry"},
-    )
-
-    items_data = [
+    # 8 Realistic Products (variants + simple items + low stock alerts)
+    catalog_spec = [
         {
-            "name": "Wireless Earbuds Pro",
-            "sku": "UBM-EAR-001",
+            "sku": "RTL-1001",
+            "name": "Classic Cotton Oxford Shirt",
+            "brand": "UrbanThread",
+            "category": RetailProduct.CAT_APPAREL,
+            "description": "100% combed cotton tailored casual button-down shirt.",
+            "cost_price": Decimal("1850.00"),
+            "selling_price": Decimal("3490.00"),
+            "tax_percent": Decimal("0.00"),
+            "low_stock_threshold": 5,
+            "barcode": "896400100101",
+            "variants": [
+                {"variant_sku": "RTL-1001-M-WHT", "size": "M", "color": "White", "spec_label": "", "price_override": None, "stock_qty": 14},
+                {"variant_sku": "RTL-1001-L-NVY", "size": "L", "color": "Navy", "spec_label": "", "price_override": None, "stock_qty": 10},
+                {"variant_sku": "RTL-1001-XL-BLK", "size": "XL", "color": "Black", "spec_label": "", "price_override": None, "stock_qty": 4},
+            ],
+        },
+        {
+            "sku": "RTL-1002",
+            "name": "Slim Fit Stretch Chinos",
+            "brand": "UrbanThread",
+            "category": RetailProduct.CAT_APPAREL,
+            "description": "Breathable twill stretch trousers for office and casual wear.",
+            "cost_price": Decimal("2100.00"),
+            "selling_price": Decimal("3990.00"),
+            "tax_percent": Decimal("0.00"),
+            "low_stock_threshold": 6,
+            "barcode": "896400100202",
+            "variants": [
+                {"variant_sku": "RTL-1002-32-KHK", "size": "32", "color": "Khaki", "spec_label": "", "price_override": None, "stock_qty": 3},
+                {"variant_sku": "RTL-1002-34-CHR", "size": "34", "color": "Charcoal", "spec_label": "", "price_override": None, "stock_qty": 2},
+            ],
+        },
+        {
+            "sku": "RTL-1003",
+            "name": "Pro ANC Wireless Earbuds",
             "brand": "SoundPulse",
-            "price": Decimal("4500.00"),
-            "cost_price": Decimal("3200.00"),
-            "category": electronics_cat,
-            "description": "Active noise cancelling wireless earbuds with 24hr battery life.",
-            "stock_qty": Decimal("25"),
-            "threshold": Decimal("5"),
-            "is_available": True,
+            "category": RetailProduct.CAT_ELECTRONICS,
+            "description": "Active noise cancellation earbuds with USB-C fast charging case.",
+            "cost_price": Decimal("6200.00"),
+            "selling_price": Decimal("9490.00"),
+            "tax_percent": Decimal("5.00"),
+            "low_stock_threshold": 5,
+            "barcode": "896400100303",
+            "variants": [
+                {"variant_sku": "RTL-1003-WHT-ANC", "size": "", "color": "White", "spec_label": "USB-C ANC", "price_override": None, "stock_qty": 2},
+                {"variant_sku": "RTL-1003-BLK-ANC", "size": "", "color": "Midnight", "spec_label": "USB-C ANC", "price_override": Decimal("9790.00"), "stock_qty": 2},
+            ],
         },
         {
-            "name": "Smart Watch Series 9",
-            "sku": "UBM-WCH-002",
-            "brand": "AeroTech",
-            "price": Decimal("8500.00"),
-            "cost_price": Decimal("6500.00"),
-            "category": electronics_cat,
-            "description": "AMOLED display smartwatch with heart-rate and SpO2 tracking.",
-            "stock_qty": Decimal("8"),  # Low stock (< 10)
-            "threshold": Decimal("10"),
-            "is_available": True,
+            "sku": "RTL-1004",
+            "name": "Smart Fitness Watch Series 5",
+            "brand": "PulseTech",
+            "category": RetailProduct.CAT_ELECTRONICS,
+            "description": "AMOLED health & sports smartwatch with 7-day battery life.",
+            "cost_price": Decimal("8500.00"),
+            "selling_price": Decimal("13500.00"),
+            "tax_percent": Decimal("5.00"),
+            "low_stock_threshold": 4,
+            "barcode": "896400100404",
+            "variants": [
+                {"variant_sku": "RTL-1004-44-BLK", "size": "44mm", "color": "Black", "spec_label": "AMOLED", "price_override": None, "stock_qty": 8},
+                {"variant_sku": "RTL-1004-40-SLV", "size": "40mm", "color": "Silver", "spec_label": "AMOLED", "price_override": Decimal("12900.00"), "stock_qty": 6},
+            ],
         },
         {
-            "name": "USB-C Fast Charger 65W",
-            "sku": "UBM-CHG-003",
-            "brand": "PowerVolt",
-            "price": Decimal("2200.00"),
-            "cost_price": Decimal("1400.00"),
-            "category": electronics_cat,
-            "description": "GaN fast charger with dual Type-C ports for laptops and phones.",
-            "stock_qty": Decimal("0"),  # Out of stock
-            "threshold": Decimal("5"),
-            "is_available": False,
+            "sku": "RTL-1005",
+            "name": "Urban Runner Knit Sneakers",
+            "brand": "StrideLab",
+            "category": RetailProduct.CAT_FOOTWEAR,
+            "description": "Lightweight cushioned knit sneakers built for all-day walking.",
+            "cost_price": Decimal("3800.00"),
+            "selling_price": Decimal("6990.00"),
+            "tax_percent": Decimal("0.00"),
+            "low_stock_threshold": 5,
+            "barcode": "896400100505",
+            "variants": [
+                {"variant_sku": "RTL-1005-41-BLK", "size": "41", "color": "Black", "spec_label": "", "price_override": None, "stock_qty": 7},
+                {"variant_sku": "RTL-1005-42-WHT", "size": "42", "color": "White", "spec_label": "", "price_override": None, "stock_qty": 9},
+                {"variant_sku": "RTL-1005-43-GRY", "size": "43", "color": "Grey", "spec_label": "", "price_override": None, "stock_qty": 5},
+            ],
         },
         {
-            "name": "Laptop Backpack Waterproof",
-            "sku": "UBM-BAG-004",
-            "brand": "UrbanGear",
-            "price": Decimal("3800.00"),
+            "sku": "RTL-1006",
+            "name": "Full-Grain Leather Bifold Wallet",
+            "brand": "CraftHide",
+            "category": RetailProduct.CAT_ACCESSORIES,
+            "description": "RFID-blocking handcrafted leather wallet with 8 card slots.",
+            "cost_price": Decimal("1200.00"),
+            "selling_price": Decimal("2490.00"),
+            "tax_percent": Decimal("0.00"),
+            "stock_qty": 3,
+            "low_stock_threshold": 5,
+            "barcode": "896400100606",
+            "variants": [],
+        },
+        {
+            "sku": "RTL-1007",
+            "name": "Minimalist Ceramic Pour-Over Set",
+            "brand": "HearthCraft",
+            "category": RetailProduct.CAT_HOME_LIVING,
+            "description": "Matte stoneware coffee dripper & carafe for 4 cups.",
+            "cost_price": Decimal("2200.00"),
+            "selling_price": Decimal("4250.00"),
+            "tax_percent": Decimal("0.00"),
+            "stock_qty": 11,
+            "low_stock_threshold": 4,
+            "barcode": "896400100707",
+            "variants": [],
+        },
+        {
+            "sku": "RTL-1008",
+            "name": "65W GaN Fast Travel Charger",
+            "brand": "VoltEdge",
+            "category": RetailProduct.CAT_ELECTRONICS,
+            "description": "Dual USB-C PD + USB-A compact GaN laptop & phone adapter.",
             "cost_price": Decimal("2600.00"),
-            "category": accessories_cat,
-            "description": "Water-resistant 15.6 inch laptop backpack with USB charging port.",
-            "stock_qty": Decimal("15"),
-            "threshold": Decimal("5"),
-            "is_available": True,
+            "selling_price": Decimal("4490.00"),
+            "tax_percent": Decimal("5.00"),
+            "stock_qty": 2,
+            "low_stock_threshold": 5,
+            "barcode": "896400100808",
+            "variants": [],
         },
     ]
 
-    catalog_map = {}
-    for it in items_data:
-        prod, _ = CatalogItem.objects.update_or_create(
+    prod_map = {}
+    var_map = {}
+    for pspec in catalog_spec:
+        has_vars = len(pspec["variants"]) > 0
+        prod, _ = RetailProduct.objects.update_or_create(
             company=company,
-            sku=it["sku"],
+            sku=pspec["sku"],
             defaults={
-                "name": it["name"],
-                "brand": it["brand"],
-                "price": it["price"],
-                "cost_price": it["cost_price"],
-                "category": it["category"],
-                "description": it["description"],
-                "item_type": "product",
-                "is_available": it["is_available"],
+                "name": pspec["name"],
+                "brand": pspec["brand"],
+                "category": pspec["category"],
+                "description": pspec["description"],
+                "cost_price": pspec["cost_price"],
+                "selling_price": pspec["selling_price"],
+                "tax_percent": pspec["tax_percent"],
+                "stock_qty": 0 if has_vars else pspec.get("stock_qty", 0),
+                "low_stock_threshold": pspec["low_stock_threshold"],
+                "barcode": pspec["barcode"],
+                "has_variants": has_vars,
+                "is_active": True,
             },
         )
-        catalog_map[it["sku"]] = prod
+        prod_map[pspec["sku"]] = prod
+        for vspec in pspec["variants"]:
+            vobj, _ = RetailVariant.objects.update_or_create(
+                company=company,
+                variant_sku=vspec["variant_sku"],
+                defaults={
+                    "product": prod,
+                    "size": vspec["size"],
+                    "color": vspec["color"],
+                    "spec_label": vspec["spec_label"],
+                    "price_override": vspec["price_override"],
+                    "stock_qty": vspec["stock_qty"],
+                    "is_active": True,
+                },
+            )
+            var_map[vspec["variant_sku"]] = vobj
+        if has_vars:
+            _sync_product_variant_stock(prod)
 
-        Inventory.objects.update_or_create(
+    # 5 Realistic Customers
+    cust_specs = [
+        ("RCUS-1001", "Zainab Tariq", "03001112233", "zainab.tariq@example.com", "Lahore", "House 42-B, Model Town, Lahore", 240),
+        ("RCUS-1002", "Usman Raza", "03214445566", "usman.raza@example.com", "Lahore", "Apt 7, DHA Phase 5, Lahore", 135),
+        ("RCUS-1003", "Ayesha Siddiqui", "03337778899", "ayesha.s@example.com", "Islamabad", "Street 9, F-8/2, Islamabad", 95),
+        ("RCUS-1004", "Bilal Qureshi", "03452223344", "bilal.q@example.com", "Karachi", "Block 4, Clifton, Karachi", 45),
+        ("RCUS-1005", "Maham Javed", "03128889900", "maham.j@example.com", "Lahore", "Johar Town Block G, Lahore", 0),
+    ]
+    cust_map = {}
+    for code, name, phone, email, city, addr, pts in cust_specs:
+        cobj, _ = RetailCustomer.objects.update_or_create(
             company=company,
-            item=prod,
+            customer_code=code,
             defaults={
-                "is_unlimited": False,
-                "quantity": it["stock_qty"],
-                "low_stock_threshold": it["threshold"],
+                "full_name": name,
+                "phone": phone,
+                "email": email,
+                "city": city,
+                "address": addr,
+                "loyalty_points": pts,
             },
         )
-        print(f"Catalog Item: {prod.name} (Stock: {it['stock_qty']})")
+        cust_map[code] = cobj
 
-    # 4. Orders
-    # Order 1: To Pack (New)
-    earbuds = catalog_map["UBM-EAR-001"]
-    o1 = Order.objects.filter(company=company, customer_name="Hamza Sheikh").first()
-    if not o1:
-        o1 = Order.objects.create(
-            company=company,
-            customer_name="Hamza Sheikh",
-            customer_phone="+923001234567",
-            customer_email="hamza@example.pk",
-            delivery_address="House #12, Kohinoor City, Faisalabad",
-            status=Order.STATUS_NEW,
-            subtotal=Decimal("4500.00"),
-            delivery_fee=Decimal("150.00"),
-            total=Decimal("4650.00"),
-            notes="Please pack carefully in bubble wrap.",
-            source="agent",
-        )
-        OrderItem.objects.create(
-            order=o1,
-            item=earbuds,
-            item_name=earbuds.name,
-            quantity=Decimal("1"),
-            unit_price=earbuds.price,
-            line_total=earbuds.price,
-        )
-        OrderEvent.objects.create(
-            company=company,
-            order=o1,
-            event_type="agent_order_created",
-            to_status=o1.status,
-            note="Order created via WhatsApp AI Agent",
-        )
-        print(f"Created Order 1: {o1.order_number} (Status: {o1.status})")
-
-    # Order 2: Ready
-    backpack = catalog_map["UBM-BAG-004"]
-    o2 = Order.objects.filter(company=company, customer_name="Zainab Bibi").first()
-    if not o2:
-        o2 = Order.objects.create(
-            company=company,
-            customer_name="Zainab Bibi",
-            customer_phone="+923217654321",
-            customer_email="zainab@example.pk",
-            delivery_address="Plot #45, Susan Road, Faisalabad",
-            status=Order.STATUS_READY,
-            subtotal=Decimal("3800.00"),
-            delivery_fee=Decimal("150.00"),
-            total=Decimal("3950.00"),
-            notes="Ready for rider pickup.",
-            source="dashboard",
-            assigned_to=packer,
-            assigned_rider=rider,
-        )
-        OrderItem.objects.create(
-            order=o2,
-            item=backpack,
-            item_name=backpack.name,
-            quantity=Decimal("1"),
-            unit_price=backpack.price,
-            line_total=backpack.price,
-        )
-        print(f"Created Order 2: {o2.order_number} (Status: {o2.status})")
-
-    # 5. Return / Exchange Request
-    ret = ReturnRequest.objects.filter(company=company, customer_name="Bilal Farooq").first()
-    if not ret:
-        ret = ReturnRequest.objects.create(
-            company=company,
-            customer_name="Bilal Farooq",
-            customer_phone="+923339876543",
-            order_number=o1.order_number if o1 else "",
-            order=o1,
-            item_summary="1x Wireless Earbuds Pro",
-            reason="Defective left earbud audio crackling",
-            request_type=ReturnRequest.TYPE_RETURN,
-            status=ReturnRequest.STATUS_PENDING,
-            staff_notes="Customer reported within 24 hours of delivery.",
-        )
-        print(f"Created Return Request: {ret.return_number} (Status: {ret.status})")
-
-    # 6. Business Knowledge Base FAQs
-    BusinessKnowledge.objects.get_or_create(
-        company=company,
-        title="What is your return and exchange policy?",
-        defaults={
-            "entry_type": "faq",
-            "content": "We offer a 7-day return and exchange policy for items in original condition with packaging.",
-            "is_approved": True,
-            "is_active": True,
+    # 6 Realistic Orders (idempotent by order_number)
+    order_specs = [
+        {
+            "order_number": "ORD-R1001",
+            "customer": cust_map["RCUS-1001"],
+            "order_type": RetailOrder.TYPE_POS_WALKIN,
+            "source": RetailOrder.SOURCE_POS,
+            "payment_method": RetailOrder.PAY_CARD,
+            "payment_status": RetailOrder.PAY_STATUS_PAID,
+            "status": RetailOrder.STATUS_DELIVERED,
+            "discount": Decimal("0.00"),
+            "address": "",
+            "notes": "Walk-in POS checkout, gift bag requested.",
+            "days_ago": 0,
+            "lines": [
+                ("RTL-1001", "RTL-1001-M-WHT", 2),
+                ("RTL-1006", None, 1),
+            ],
         },
-    )
-    BusinessKnowledge.objects.get_or_create(
-        company=company,
-        title="What are your delivery charges and timings?",
-        defaults={
-            "entry_type": "faq",
-            "content": "Delivery across Faisalabad is Rs. 150. Same-day delivery takes 2 to 4 hours.",
-            "is_approved": True,
-            "is_active": True,
+        {
+            "order_number": "ORD-R1002",
+            "customer": cust_map["RCUS-1002"],
+            "order_type": RetailOrder.TYPE_DELIVERY,
+            "source": RetailOrder.SOURCE_WHATSAPP,
+            "payment_method": RetailOrder.PAY_COD,
+            "payment_status": RetailOrder.PAY_STATUS_UNPAID,
+            "status": RetailOrder.STATUS_CONFIRMED,
+            "discount": Decimal("500.00"),
+            "address": "Apt 7, DHA Phase 5, Lahore",
+            "notes": "Booked via WhatsApp AI; deliver after 5 PM.",
+            "days_ago": 0,
+            "lines": [
+                ("RTL-1004", "RTL-1004-44-BLK", 1),
+            ],
         },
-    )
-    print("Seeded Business Knowledge FAQs.")
-    print("=== UrbanMart Retail Seeding Completed Successfully! ===")
+        {
+            "order_number": "ORD-R1003",
+            "customer": cust_map["RCUS-1003"],
+            "order_type": RetailOrder.TYPE_DELIVERY,
+            "source": RetailOrder.SOURCE_DASHBOARD,
+            "payment_method": RetailOrder.PAY_ONLINE,
+            "payment_status": RetailOrder.PAY_STATUS_PAID,
+            "status": RetailOrder.STATUS_PACKED,
+            "discount": Decimal("0.00"),
+            "address": "Street 9, F-8/2, Islamabad",
+            "notes": "Courier parcel ready for pickup.",
+            "days_ago": 1,
+            "lines": [
+                ("RTL-1005", "RTL-1005-42-WHT", 1),
+                ("RTL-1007", None, 1),
+            ],
+        },
+        {
+            "order_number": "ORD-R1004",
+            "customer": cust_map["RCUS-1004"],
+            "order_type": RetailOrder.TYPE_DELIVERY,
+            "source": RetailOrder.SOURCE_WEB_AGENT,
+            "payment_method": RetailOrder.PAY_COD,
+            "payment_status": RetailOrder.PAY_STATUS_UNPAID,
+            "status": RetailOrder.STATUS_PENDING,
+            "discount": Decimal("0.00"),
+            "address": "Block 4, Clifton, Karachi",
+            "notes": "Placed via Website Voice Agent.",
+            "days_ago": 0,
+            "lines": [
+                ("RTL-1003", "RTL-1003-BLK-ANC", 1),
+                ("RTL-1008", None, 1),
+            ],
+        },
+        {
+            "order_number": "ORD-R1005",
+            "customer": cust_map["RCUS-1001"],
+            "order_type": RetailOrder.TYPE_PICKUP,
+            "source": RetailOrder.SOURCE_POS,
+            "payment_method": RetailOrder.PAY_CASH,
+            "payment_status": RetailOrder.PAY_STATUS_PAID,
+            "status": RetailOrder.STATUS_DISPATCHED,
+            "discount": Decimal("200.00"),
+            "address": "House 42-B, Model Town, Lahore",
+            "notes": "Same-day rider dispatch.",
+            "days_ago": 2,
+            "lines": [
+                ("RTL-1002", "RTL-1002-32-KHK", 1),
+            ],
+        },
+        {
+            "order_number": "ORD-R1006",
+            "customer": cust_map["RCUS-1005"],
+            "order_type": RetailOrder.TYPE_DELIVERY,
+            "source": RetailOrder.SOURCE_WHATSAPP,
+            "payment_method": RetailOrder.PAY_CARD,
+            "payment_status": RetailOrder.PAY_STATUS_REFUNDED,
+            "status": RetailOrder.STATUS_RETURNED,
+            "discount": Decimal("0.00"),
+            "address": "Johar Town Block G, Lahore",
+            "notes": "Size L exchanged/returned cleanly with full restock.",
+            "days_ago": 3,
+            "lines": [
+                ("RTL-1001", "RTL-1001-L-NVY", 1),
+            ],
+        },
+    ]
+
+    for ospec in order_specs:
+        if RetailOrder.objects.filter(company=company, order_number=ospec["order_number"]).exists():
+            continue
+        cust = ospec["customer"]
+        subtotal = Decimal("0.00")
+        tax_total = Decimal("0.00")
+        items_to_create = []
+        for psku, vsku, qty in ospec["lines"]:
+            p = prod_map[psku]
+            v = var_map.get(vsku) if vsku else None
+            uprice = v.price_override if (v and v.price_override is not None) else p.selling_price
+            ltot = (Decimal(qty) * Decimal(uprice)).quantize(Decimal("0.01"))
+            subtotal += ltot
+            if p.tax_percent > 0:
+                tax_total += (ltot * p.tax_percent / Decimal("100")).quantize(Decimal("0.01"))
+            vlabel = ""
+            if v:
+                vlabel = " / ".join(x for x in (v.size, v.color, v.spec_label) if x)
+            items_to_create.append({
+                "product": p,
+                "variant": v,
+                "item_title": p.name,
+                "variant_label": vlabel,
+                "quantity": qty,
+                "unit_price": uprice,
+                "cost_price": p.cost_price,
+                "line_total": ltot,
+            })
+
+        tot = max(Decimal("0.00"), (subtotal - ospec["discount"] + tax_total).quantize(Decimal("0.01")))
+        paid = tot if ospec["payment_status"] == RetailOrder.PAY_STATUS_PAID else Decimal("0.00")
+        ord_obj = RetailOrder.objects.create(
+            company=company,
+            order_number=ospec["order_number"],
+            customer=cust,
+            customer_name=cust.full_name,
+            customer_phone=cust.phone,
+            order_type=ospec["order_type"],
+            source=ospec["source"],
+            delivery_address=ospec["address"],
+            subtotal=subtotal,
+            discount_amount=ospec["discount"],
+            tax_amount=tax_total,
+            total_amount=tot,
+            amount_paid=paid,
+            payment_method=ospec["payment_method"],
+            payment_status=ospec["payment_status"],
+            status=ospec["status"],
+            notes=ospec["notes"],
+        )
+        if ospec["days_ago"] > 0:
+            RetailOrder.objects.filter(pk=ord_obj.pk).update(created_at=now - timedelta(days=ospec["days_ago"]))
+        for li in items_to_create:
+            RetailOrderItem.objects.create(order=ord_obj, **li)
+
+        if ospec["status"] == RetailOrder.STATUS_RETURNED:
+            RetailReturn.objects.get_or_create(
+                company=company,
+                return_number="RET-1001",
+                defaults={
+                    "order": ord_obj,
+                    "reason": "Fit preference — customer requested full refund and sealed item restocked.",
+                    "refund_amount": tot,
+                    "restock_items": True,
+                    "status": RetailReturn.STATUS_PROCESSED,
+                },
+            )
+
+    print("=== Retail Vertical Seeded Successfully ===")
+    print(f"Store:    {company.name} (business_type={company.business_type})")
+    print(f"Login:    {DEMO_EMAIL}")
+    print(f"Password: {DEMO_PASSWORD}")
+    print(f"Products: {RetailProduct.objects.filter(company=company).count()} ({RetailVariant.objects.filter(company=company).count()} variants)")
+    print(f"Customers:{RetailCustomer.objects.filter(company=company).count()}")
+    print(f"Orders:   {RetailOrder.objects.filter(company=company).count()} ({RetailReturn.objects.filter(company=company).count()} returns)")
 
 
 if __name__ == "__main__":

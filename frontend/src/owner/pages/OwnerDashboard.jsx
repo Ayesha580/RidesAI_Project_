@@ -10,6 +10,7 @@ import RestaurantExecutiveDashboard from "./RestaurantExecutiveDashboard";
 import HospitalExecutiveDashboard from "../../operations/HospitalExecutiveDashboard";
 import PharmacyDashboard from "../../operations/PharmacyDashboard";
 import ClinicDashboard, { formatGreetingName } from "../../operations/ClinicDashboard";
+import RetailDashboard from "../../operations/RetailDashboard";
 
 const RESTAURANT_VERTICAL_HINTS = ["restaurant", "cafe", "café", "food", "bakery", "fast food", "hotel"];
 
@@ -38,6 +39,15 @@ function isClinicVertical(user) {
   const rawType = String(user?.business_type || "").trim().toLowerCase();
   const rawLabel = String(user?.business_label || "").trim().toLowerCase();
   return ["clinic", "polyclinic", "dental", "physio"].some((h) => rawType.includes(h) || rawLabel.includes(h));
+}
+
+function isRetailVertical(user) {
+  if (isHospitalVertical(user) || isPharmacyVertical(user) || isClinicVertical(user) || isRestaurantVertical(user)) {
+    return false;
+  }
+  const rawType = String(user?.business_type || "").trim().toLowerCase();
+  const rawLabel = String(user?.business_label || "").trim().toLowerCase();
+  return ["retail", "shop", "boutique", "clothing", "electronics"].some((h) => rawType.includes(h) || rawLabel.includes(h));
 }
 
 const PALETTE = ["#ff77ff", "#8054d9", "#3a0a3a", "#f4a6d7", "#a78bfa", "#f5b942", "#38b99a"];
@@ -135,6 +145,9 @@ export default function OwnerDashboard() {
   }
   if (isClinicVertical(user)) {
     return <ClinicDashboard />;
+  }
+  if (isRetailVertical(user)) {
+    return <RetailDashboard />;
   }
   return <DefaultOwnerDashboard />;
 }

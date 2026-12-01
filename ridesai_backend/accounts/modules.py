@@ -120,8 +120,7 @@ BUSINESS_TYPES = {
         "keywords": ["retail", "shop", "boutique", "clothing", "electronics"],
         "modules": ["orders", "fulfillment", "products", "returns", "deliveries", "my_deliveries",
                     "customers", "inventory", "suppliers", "expenses"],
-        "owner_menu": ["orders", "fulfillment", "products", "returns", "customers", "deliveries",
-                       "inventory", "reports"],
+        "owner_menu": ["products", "orders", "customers", "returns", "fulfillment", "reports"],
         "templates": {
             "Manager": ["orders", "fulfillment", "products", "pos", "inventory", "reports", "expenses", "deliveries"],
             "Packer": ["fulfillment", "orders"],
