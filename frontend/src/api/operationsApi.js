@@ -173,6 +173,28 @@ export const retailApi = {
     api.get("/operations/retail/reports/", { params: { period } }),
 };
 
+export const groceryApi = {
+  listProducts: (params = {}) => api.get("/operations/grocery/products/", { params }),
+  getProduct: (id) => api.get(`/operations/grocery/products/${id}/`),
+  createProduct: (data) => api.post("/operations/grocery/products/", data),
+  updateProduct: (id, data) => api.patch(`/operations/grocery/products/${id}/`, data),
+  deleteProduct: (id) => api.delete(`/operations/grocery/products/${id}/`),
+  listOrders: (params = {}) => api.get("/operations/grocery/orders/", { params }),
+  getOrder: (id) => api.get(`/operations/grocery/orders/${id}/`),
+  createOrder: (data) => api.post("/operations/grocery/orders/", data),
+  updateOrder: (id, data) => api.patch(`/operations/grocery/orders/${id}/`, data),
+  deleteOrder: (id) => api.delete(`/operations/grocery/orders/${id}/`),
+  listCustomers: (params = {}) => api.get("/operations/grocery/customers/", { params }),
+  getCustomer360: (id) => api.get(`/operations/grocery/customers/${id}/`),
+  createCustomer: (data) => api.post("/operations/grocery/customers/", data),
+  updateCustomer: (id, data) => api.patch(`/operations/grocery/customers/${id}/`, data),
+  deleteCustomer: (id) => api.delete(`/operations/grocery/customers/${id}/`),
+  getDashboardLedger: (date) =>
+    api.get("/operations/grocery/dashboard-ledger/", { params: date ? { date } : {} }),
+  getReports: (period = "30d") =>
+    api.get("/operations/grocery/reports/", { params: { period } }),
+};
+
 export const hospitalApi = {
   getSummary: () => api.get("/operations/hospital/summary/"),
   getDashboard: () => api.get("/operations/hospital/dashboard/"),

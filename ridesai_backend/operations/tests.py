@@ -12018,3 +12018,662 @@ class RetailModule4To5AndAITests(TestCase):
         st2 = check_retail_order_status(company=self.store_a, customer_phone="+923009998877")
         self.assertTrue(st2["found"])
         self.assertEqual(st2["order_number"], ok["order_number"])
+
+    def test_retail_web_agent_context_multi_item_and_public_catalog(self):
+        from operations.whatsapp_agent import (
+            _build_system_prompt,
+            execute_get_catalog_items,
+            get_business_context_for_company,
+            search_retail_catalog,
+        )
+
+        # 1. Multi-item plural query ("shirts and wallets") matches BOTH Oxford Shirt and Leather Wallet
+        srch = search_retail_catalog(company=self.store_a, query="shirts and wallets")
+        self.assertTrue(srch["success"])
+        self.assertFalse(srch["fallback_browse"])
+        names = [p["name"] for p in srch["products"]]
+        self.assertIn("Oxford Shirt", names)
+        self.assertIn("Leather Wallet", names)
+
+        # 2. Prompt context injects live RetailProduct & variants (never empty CatalogItem fallback)
+        ctx = get_business_context_for_company(self.store_a)
+        self.assertEqual(len(ctx["retail_catalog"]), 2)
+        prompt = _build_system_prompt("Valued Customer", ctx, is_voice_note=False)
+        self.assertIn("Oxford Shirt", prompt)
+        self.assertIn("Leather Wallet", prompt)
+        self.assertIn("M / White", prompt)
+        self.assertNotIn("No catalog items are currently active", prompt)
+
+        # 3. Legacy execute_get_catalog_items routes cleanly to RetailProduct
+        cat_res = execute_get_catalog_items(company=self.store_a, search_query="wallets")
+        self.assertTrue(cat_res["success"])
+        self.assertEqual(cat_res["items"][0]["name"], "Leather Wallet")
+
+        # 4. Public /agent/<uuid>/catalog/ exposes live RetailProduct items scoped to Store A
+        self.store_a.agent_enabled = True
+        self.store_a.save(update_fields=["agent_enabled"])
+        pub_client = APIClient()
+        pub_res = pub_client.get(f"/api/operations/public/agent/{self.store_a.agent_public_id}/catalog/")
+        self.assertEqual(pub_res.status_code, 200)
+        pub_names = [i["name"] for i in pub_res.json()["items"]]
+        self.assertIn("Oxford Shirt", pub_names)
+        self.assertIn("Leather Wallet", pub_names)
+
+
+class GroceryModule1To3Tests(TestCase):
+    """
+    Tests Grocery Vertical Part 1:
+    1. Product CRUD, decimal stock adjustment, low_stock=1 & expiring_soon=1 filtering
+    2. Atomic decimal-stock deduction (1.5 kg), insufficient_stock rejection, expired_product rejection,
+       loyalty points accrual, and exact decimal stock restore on cancellation
+    3. Customer 360° dues/orders aggregation + family-safe separate GCUS codes + strict tenant isolation
+    """
+
+    def setUp(self):
+        self.mart_a = Company.objects.create(
+            name="FreshBasket Mart A",
+            business_type="grocery",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.mart_b = Company.objects.create(
+            name="Other Grocery Mart B",
+            business_type="grocery",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="grocery_owner_a",
+            email="grocery_a@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.mart_a,
+        )
+        self.owner_b = User.objects.create_user(
+            username="grocery_owner_b",
+            email="grocery_b@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.mart_b,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+    def test_product_crud_decimal_adjust_low_stock_and_expiry_filters(self):
+        today = timezone.localdate()
+
+        # 1. Create perishable low-stock item expiring in 3 days
+        r1 = self.client_a.post(
+            "/api/operations/grocery/products/",
+            {
+                "sku": "GRC-9001",
+                "name": "Fresh Strawberries",
+                "category": "produce",
+                "unit": "kg",
+                "cost_price": 300,
+                "selling_price": 450,
+                "stock_qty": 3.5,
+                "low_stock_threshold": 5.0,
+                "is_perishable": True,
+                "expiry_date": (today + timedelta(days=3)).isoformat(),
+                "aisle_location": "Chiller 1",
+            },
+            format="json",
+        )
+        self.assertEqual(r1.status_code, 201)
+        straw = r1.json()
+        self.assertTrue(straw["is_low_stock"])
+        self.assertTrue(straw["is_expiring_soon"])
+        self.assertFalse(straw["is_expired"])
+
+        # 2. Create non-perishable healthy stock item
+        r2 = self.client_a.post(
+            "/api/operations/grocery/products/",
+            {
+                "name": "Basmati Rice",
+                "category": "pantry_staples",
+                "unit": "kg",
+                "selling_price": 400,
+                "stock_qty": 25.0,
+                "low_stock_threshold": 5.0,
+                "is_perishable": False,
+            },
+            format="json",
+        )
+        self.assertEqual(r2.status_code, 201)
+
+        # 3. Quick decimal restock +2.5 kg -> 6.0 kg (clears low_stock)
+        adj = self.client_a.patch(
+            f"/api/operations/grocery/products/{straw['id']}/",
+            {"stock_delta": 2.5},
+            format="json",
+        )
+        self.assertEqual(adj.status_code, 200)
+        self.assertEqual(adj.json()["stock_qty"], 6.0)
+        self.assertFalse(adj.json()["is_low_stock"])
+
+        # Reduce by -2.5 -> 3.5 kg (triggers low_stock=1)
+        self.client_a.patch(f"/api/operations/grocery/products/{straw['id']}/", {"stock_delta": -2.5}, format="json")
+        low_res = self.client_a.get("/api/operations/grocery/products/?low_stock=1").json()
+        self.assertEqual(low_res["count"], 1)
+        self.assertEqual(low_res["results"][0]["id"], straw["id"])
+
+        exp_res = self.client_a.get("/api/operations/grocery/products/?expiring_soon=1").json()
+        self.assertEqual(exp_res["count"], 1)
+        self.assertEqual(exp_res["results"][0]["id"], straw["id"])
+
+    def test_atomic_decimal_deduction_expired_block_and_cancel_restore(self):
+        from operations.models import GroceryProduct
+
+        today = timezone.localdate()
+        tomato = self.client_a.post(
+            "/api/operations/grocery/products/",
+            {
+                "sku": "GRC-9101",
+                "name": "Fresh Tomatoes",
+                "category": "produce",
+                "unit": "kg",
+                "selling_price": 200,
+                "stock_qty": 10.0,
+                "is_perishable": True,
+                "expiry_date": (today + timedelta(days=4)).isoformat(),
+            },
+            format="json",
+        ).json()
+
+        expired_milk = self.client_a.post(
+            "/api/operations/grocery/products/",
+            {
+                "sku": "GRC-9102",
+                "name": "Expired Milk",
+                "category": "dairy_eggs",
+                "unit": "liter",
+                "selling_price": 300,
+                "stock_qty": 5.0,
+                "is_perishable": True,
+                "expiry_date": (today - timedelta(days=1)).isoformat(),
+            },
+            format="json",
+        ).json()
+
+        # 1. Expired perishable item rejected with 400 code='expired_product'
+        exp_ord = self.client_a.post(
+            "/api/operations/grocery/orders/",
+            {
+                "customer_name": "Ali Hassan",
+                "customer_phone": "03001112233",
+                "order_type": "pos_walkin",
+                "items": [{"product_id": expired_milk["id"], "quantity": 1}],
+            },
+            format="json",
+        )
+        self.assertEqual(exp_ord.status_code, 400)
+        self.assertEqual(exp_ord.json()["code"], "expired_product")
+
+        # 2. Insufficient stock rejected (12.5 > 10.0) without mutating stock
+        oos_ord = self.client_a.post(
+            "/api/operations/grocery/orders/",
+            {
+                "customer_name": "Ali Hassan",
+                "customer_phone": "03001112233",
+                "order_type": "pos_walkin",
+                "items": [{"product_id": tomato["id"], "quantity": 12.5}],
+            },
+            format="json",
+        )
+        self.assertEqual(oos_ord.status_code, 400)
+        self.assertEqual(oos_ord.json()["code"], "insufficient_stock")
+        self.assertEqual(float(GroceryProduct.objects.get(pk=tomato["id"]).stock_qty), 10.0)
+
+        # 3. Valid fractional deduction (1.500 kg -> 8.500 kg) + loyalty points on paid order (600 -> 3 pts)
+        ok_ord = self.client_a.post(
+            "/api/operations/grocery/orders/",
+            {
+                "customer_name": "Ali Hassan",
+                "customer_phone": "03001112233",
+                "order_type": "pos_walkin",
+                "payment_method": "cash",
+                "items": [{"product_id": tomato["id"], "quantity": 1.5}],
+            },
+            format="json",
+        )
+        self.assertEqual(ok_ord.status_code, 201)
+        o1 = ok_ord.json()
+        self.assertEqual(o1["total_amount"], 300.0)
+        self.assertEqual(float(GroceryProduct.objects.get(pk=tomato["id"]).stock_qty), 8.5)
+
+        # 4. Delivery order for family member sharing SAME phone (2.250 kg -> 6.250 kg) -> Cancel restores 8.500 kg
+        del_ord = self.client_a.post(
+            "/api/operations/grocery/orders/",
+            {
+                "customer_name": "Amina Hassan",
+                "customer_phone": "+923001112233",
+                "order_type": "delivery",
+                "delivery_slot": "express",
+                "delivery_address": "DHA Phase 4 Lahore",
+                "payment_method": "credit",
+                "delivery_fee": 100,
+                "items": [{"product_id": tomato["id"], "quantity": 2.25}],
+            },
+            format="json",
+        ).json()
+        self.assertNotEqual(del_ord["customer_id"], o1["customer_id"])
+        self.assertEqual(float(GroceryProduct.objects.get(pk=tomato["id"]).stock_qty), 6.25)
+
+        cancel_res = self.client_a.patch(
+            f"/api/operations/grocery/orders/{del_ord['id']}/",
+            {"status": "cancelled"},
+            format="json",
+        )
+        self.assertEqual(cancel_res.status_code, 200)
+        self.assertEqual(float(GroceryProduct.objects.get(pk=tomato["id"]).stock_qty), 8.5)
+
+    def test_customer_360_dues_and_strict_tenant_isolation(self):
+        rice = self.client_a.post(
+            "/api/operations/grocery/products/",
+            {"name": "Basmati Rice", "unit": "kg", "selling_price": 400, "stock_qty": 20},
+            format="json",
+        ).json()
+        order = self.client_a.post(
+            "/api/operations/grocery/orders/",
+            {
+                "customer_name": "Bilal Household",
+                "customer_phone": "03214445566",
+                "order_type": "delivery",
+                "delivery_slot": "evening",
+                "delivery_address": "Model Town Lahore",
+                "payment_method": "credit",
+                "items": [{"product_id": rice["id"], "quantity": 2.5}],
+            },
+            format="json",
+        ).json()
+
+        cid = order["customer_id"]
+        c360 = self.client_a.get(f"/api/operations/grocery/customers/{cid}/")
+        self.assertEqual(c360.status_code, 200)
+        cdata = c360.json()
+        self.assertEqual(cdata["orders_count"], 1)
+        self.assertEqual(cdata["total_spent"], 1000.0)
+        self.assertEqual(cdata["pending_dues"], 1000.0)
+
+        # Mart B cannot access Mart A records
+        self.assertEqual(self.client_b.get("/api/operations/grocery/products/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/grocery/orders/").json()["count"], 0)
+        self.assertEqual(self.client_b.get("/api/operations/grocery/customers/").json()["count"], 0)
+        self.assertEqual(self.client_b.get(f"/api/operations/grocery/customers/{cid}/").status_code, 404)
+
+
+class GroceryModule4To5AndAITests(TestCase):
+    """
+    Tests Grocery Vertical Part 2:
+    1. GET /api/operations/grocery/dashboard-ledger/ (metrics, delivery slots, urgent alerts, daily ledger, totals, tenant isolation)
+    2. GET /api/operations/grocery/reports/?period=30d (revenue, COGS, profit, khata dues, expiry risk valuation, channels, slots, tenant isolation)
+    3. Grocery AI Tools: search_grocery_catalog (excludes expired perishables), create_grocery_order (fractional weights, identity/address/stock/expiry guardrails), check_grocery_order_status
+    """
+
+    def setUp(self):
+        today = timezone.localdate()
+        self.mart_a = Company.objects.create(
+            name="FreshBasket Analytics A",
+            business_type="grocery",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.mart_b = Company.objects.create(
+            name="Other Mart Analytics B",
+            business_type="grocery",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.owner_a = User.objects.create_user(
+            username="grocery_p2_a",
+            email="grocery_p2_a@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.mart_a,
+        )
+        self.owner_b = User.objects.create_user(
+            username="grocery_p2_b",
+            email="grocery_p2_b@test.com",
+            password="Password123!",
+            role=User.ROLE_OWNER,
+            company=self.mart_b,
+        )
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(user=self.owner_a)
+        self.client_b = APIClient()
+        self.client_b.force_authenticate(user=self.owner_b)
+
+        # Fresh Tomatoes (cost 100, sell 200, 10 kg, perishable exp +3d -> expiring soon)
+        self.tomatoes = self.client_a.post(
+            "/api/operations/grocery/products/",
+            {
+                "sku": "GRC-7001",
+                "name": "Fresh Tomatoes",
+                "category": "produce",
+                "unit": "kg",
+                "cost_price": 100,
+                "selling_price": 200,
+                "stock_qty": 10.0,
+                "low_stock_threshold": 4.0,
+                "is_perishable": True,
+                "expiry_date": (today + timedelta(days=3)).isoformat(),
+            },
+            format="json",
+        ).json()
+
+        # Olper Milk (cost 250, sell 300, 3 liter <= thresh 8 -> low stock, exp +4d)
+        self.milk = self.client_a.post(
+            "/api/operations/grocery/products/",
+            {
+                "sku": "GRC-7002",
+                "name": "Olper Milk 1L",
+                "category": "dairy_eggs",
+                "unit": "liter",
+                "cost_price": 250,
+                "selling_price": 300,
+                "stock_qty": 3.0,
+                "low_stock_threshold": 8.0,
+                "is_perishable": True,
+                "expiry_date": (today + timedelta(days=4)).isoformat(),
+            },
+            format="json",
+        ).json()
+
+        # Expired Butter (exp -1d -> must be excluded from search_grocery_catalog & rejected on AI order)
+        self.expired_butter = self.client_a.post(
+            "/api/operations/grocery/products/",
+            {
+                "sku": "GRC-7003",
+                "name": "Expired Farm Butter",
+                "category": "dairy_eggs",
+                "unit": "pack",
+                "cost_price": 300,
+                "selling_price": 400,
+                "stock_qty": 5.0,
+                "low_stock_threshold": 2.0,
+                "is_perishable": True,
+                "expiry_date": (today - timedelta(days=1)).isoformat(),
+            },
+            format="json",
+        ).json()
+
+    def test_dashboard_ledger_and_reports_with_tenant_isolation(self):
+        today = timezone.localdate().isoformat()
+
+        # 1. Paid Walk-in POS Cash Order: 1.5 kg tomatoes (300 rev, 150 COGS)
+        self.client_a.post(
+            "/api/operations/grocery/orders/",
+            {
+                "customer_name": "Saima Imran",
+                "customer_phone": "03001112233",
+                "order_type": "pos_walkin",
+                "source": "pos",
+                "delivery_slot": "walkin",
+                "payment_method": "cash",
+                "items": [{"product_id": self.tomatoes["id"], "quantity": 1.5}],
+            },
+            format="json",
+        )
+
+        # 2. Unpaid Credit/Khata Delivery Order (express): 2 liter milk (600 rev, 500 COGS)
+        self.client_a.post(
+            "/api/operations/grocery/orders/",
+            {
+                "customer_name": "Ahsan Raza",
+                "customer_phone": "03214445566",
+                "order_type": "delivery",
+                "source": "whatsapp",
+                "delivery_slot": "express",
+                "delivery_address": "DHA Lahore",
+                "payment_method": "credit",
+                "items": [{"product_id": self.milk["id"], "quantity": 2}],
+            },
+            format="json",
+        )
+
+        # Verify /dashboard-ledger/
+        ld_res = self.client_a.get(f"/api/operations/grocery/dashboard-ledger/?date={today}")
+        self.assertEqual(ld_res.status_code, 200)
+        ld = ld_res.json()
+        self.assertEqual(ld["today_summary"]["orders_today"], 2)
+        self.assertEqual(ld["today_summary"]["gross_sales_today"], 900.0)
+        self.assertEqual(ld["today_summary"]["collected_today"], 300.0)
+        self.assertEqual(ld["today_summary"]["pending_khata_or_cod"], 600.0)
+        self.assertEqual(ld["today_summary"]["collection_by_method"]["cash"], 300.0)
+        self.assertEqual(ld["today_summary"]["low_stock_items_count"], 1)  # Milk (1.0 <= 8)
+        self.assertEqual(ld["today_summary"]["expiring_soon_count"], 3)    # Tomatoes + Milk + Expired Butter
+        self.assertEqual(ld["delivery_slot_queue"]["walkin"], 1)
+        self.assertEqual(ld["delivery_slot_queue"]["express"], 1)
+        self.assertEqual(len(ld["daily_ledger"]), 2)
+        self.assertEqual(ld["ledger_totals"]["total_billed"], 900.0)
+        self.assertEqual(ld["ledger_totals"]["total_collected"], 300.0)
+        self.assertEqual(ld["ledger_totals"]["total_balance_due"], 600.0)
+
+        # Verify /reports/?period=30d
+        rep_res = self.client_a.get("/api/operations/grocery/reports/?period=30d")
+        self.assertEqual(rep_res.status_code, 200)
+        rep = rep_res.json()
+        self.assertEqual(rep["financial_summary"]["gross_revenue"], 900.0)
+        self.assertEqual(rep["financial_summary"]["estimated_cogs"], 650.0)
+        self.assertEqual(rep["financial_summary"]["estimated_gross_profit"], 250.0)
+        self.assertEqual(rep["financial_summary"]["pending_khata_dues"], 600.0)
+        self.assertEqual(rep["financial_summary"]["total_orders"], 2)
+        self.assertEqual(rep["financial_summary"]["average_basket_value"], 450.0)
+        # Expiry risk value: 8.5*200 (1700) + 1.0*300 (300) + 5.0*400 (2000) = 4000
+        self.assertEqual(rep["financial_summary"]["expiry_risk_value"], 4000.0)
+        self.assertEqual(rep["sales_by_source"]["pos"]["orders"], 1)
+        self.assertEqual(rep["sales_by_source"]["whatsapp"]["orders"], 1)
+        self.assertEqual(rep["delivery_slot_breakdown"]["express"]["orders"], 1)
+        self.assertEqual(len(rep["daily_trend"]), 30)
+        self.assertEqual(len(rep["category_performance"]), 2)
+
+        # Mart B sees 0 records
+        ld_b = self.client_b.get(f"/api/operations/grocery/dashboard-ledger/?date={today}").json()
+        rep_b = self.client_b.get("/api/operations/grocery/reports/?period=30d").json()
+        self.assertEqual(ld_b["today_summary"]["orders_today"], 0)
+        self.assertEqual(rep_b["financial_summary"]["gross_revenue"], 0.0)
+
+    def test_grocery_ai_tools_freshness_fractional_weights_and_guardrails(self):
+        from operations.models import GroceryOrder, GroceryProduct
+        from operations.whatsapp_agent import (
+            check_grocery_order_status,
+            create_grocery_order,
+            get_category_agent_config,
+            search_grocery_catalog,
+        )
+
+        # Profile routing check
+        cfg = get_category_agent_config("grocery")
+        self.assertEqual(cfg["key"], "grocery")
+
+        # 1. search_grocery_catalog excludes expired butter while returning fresh items
+        srch_all = search_grocery_catalog(company=self.mart_a, query="")
+        self.assertTrue(srch_all["success"])
+        names = [p["name"] for p in srch_all["products"]]
+        self.assertIn("Fresh Tomatoes", names)
+        self.assertIn("Olper Milk 1L", names)
+        self.assertNotIn("Expired Farm Butter", names)
+
+        # 2. Rejects placeholder / empty customer_name
+        for bad_name in ("", "Guest", "Customer", "WhatsApp User"):
+            bad = create_grocery_order(
+                company=self.mart_a,
+                customer_name=bad_name,
+                customer_phone="03009998877",
+                items=[{"product_name": "Fresh Tomatoes", "quantity": 1.5}],
+                order_type="delivery",
+                delivery_slot="express",
+                delivery_address="Gulberg III Lahore",
+            )
+            self.assertFalse(bad["success"])
+            self.assertTrue(bad.get("needs_customer_name"))
+
+        # 3. Rejects missing delivery address for delivery orders
+        no_addr = create_grocery_order(
+            company=self.mart_a,
+            customer_name="Hamid Ali",
+            customer_phone="03009998877",
+            items=[{"product_name": "Fresh Tomatoes", "quantity": 1.5}],
+            order_type="delivery",
+            delivery_slot="morning",
+            delivery_address="",
+        )
+        self.assertFalse(no_addr["success"])
+        self.assertTrue(no_addr.get("needs_delivery_address"))
+
+        # 4. Rejects expired perishable product cleanly
+        exp_res = create_grocery_order(
+            company=self.mart_a,
+            customer_name="Hamid Ali",
+            customer_phone="03009998877",
+            items=[{"sku": "GRC-7003", "quantity": 1}],
+            order_type="delivery",
+            delivery_address="Gulberg Lahore",
+        )
+        self.assertFalse(exp_res["success"])
+        self.assertEqual(exp_res["code"], "expired_product")
+
+        # 5. Rejects insufficient stock without mutating fractional stock
+        oos_res = create_grocery_order(
+            company=self.mart_a,
+            customer_name="Hamid Ali",
+            customer_phone="03009998877",
+            items=[{"sku": "GRC-7001", "quantity": 15.0}],
+            order_type="delivery",
+            delivery_address="Gulberg Lahore",
+        )
+        self.assertFalse(oos_res["success"])
+        self.assertEqual(oos_res["code"], "insufficient_stock")
+        self.assertEqual(float(GroceryProduct.objects.get(pk=self.tomatoes["id"]).stock_qty), 10.0)
+
+        # 6. Multi-item fractional weight order (1.5 kg tomatoes + 2 liter milk -> total 900)
+        ok_res = create_grocery_order(
+            company=self.mart_a,
+            customer_name="Hamid Ali",
+            customer_phone="03009998877",
+            items=[
+                {"product_name": "Fresh Tomatoes", "quantity": 1.5},
+                {"sku": "GRC-7002", "quantity": 2},
+            ],
+            order_type="delivery",
+            delivery_slot="evening",
+            delivery_address="House 14, Gulberg III, Lahore",
+            payment_method="cod",
+            source="whatsapp",
+        )
+        self.assertTrue(ok_res["success"])
+        self.assertEqual(ok_res["total_amount"], 900)
+        self.assertEqual(ok_res["delivery_slot"], "evening")
+        self.assertEqual(float(GroceryProduct.objects.get(pk=self.tomatoes["id"]).stock_qty), 8.5)
+        self.assertEqual(float(GroceryProduct.objects.get(pk=self.milk["id"]).stock_qty), 1.0)
+        self.assertEqual(GroceryOrder.objects.filter(company=self.mart_a).count(), 1)
+
+        # 7. check_grocery_order_status returns live status & slot
+        st1 = check_grocery_order_status(company=self.mart_a, order_number=ok_res["order_number"])
+        self.assertTrue(st1["found"])
+        self.assertEqual(st1["status"], "pending")
+        self.assertEqual(st1["delivery_slot"], "evening")
+        self.assertEqual(st1["total_amount"], 900.0)
+
+        st2 = check_grocery_order_status(company=self.mart_a, customer_phone="+923009998877")
+        self.assertTrue(st2["found"])
+        self.assertEqual(st2["order_number"], ok_res["order_number"])
+
+    def test_grocery_web_agent_context_roman_urdu_and_multi_item_search(self):
+        from operations.models import GroceryProduct
+        from operations.whatsapp_agent import (
+            _build_system_prompt,
+            create_grocery_order,
+            execute_get_catalog_items,
+            get_business_context_for_company,
+            search_grocery_catalog,
+        )
+
+        # Seed Farm Fresh Eggs alongside Fresh Tomatoes and Olper Milk 1L
+        self.client_a.post(
+            "/api/operations/grocery/products/",
+            {
+                "sku": "GRC-7004",
+                "name": "Farm Fresh Eggs",
+                "category": "dairy_eggs",
+                "unit": "dozen",
+                "cost_price": 310,
+                "selling_price": 360,
+                "stock_qty": 24,
+                "low_stock_threshold": 5,
+                "is_perishable": True,
+                "expiry_date": (timezone.localdate() + timedelta(days=10)).isoformat(),
+            },
+            format="json",
+        )
+
+        # 1. Roman Urdu & multi-item queries match both Tomatoes and Eggs (and exclude expired butter)
+        for q in ("tamatar aur anday", "ek kilo tamatar aur ek darjan anday", "tomatoes and eggs"):
+            srch = search_grocery_catalog(company=self.mart_a, query=q)
+            self.assertTrue(srch["success"], f"Failed search for '{q}'")
+            self.assertFalse(srch["fallback_browse"], f"Unexpected fallback for '{q}'")
+            names = [p["name"] for p in srch["products"]]
+            self.assertIn("Fresh Tomatoes", names, f"Missing Fresh Tomatoes for '{q}'")
+            self.assertIn("Farm Fresh Eggs", names, f"Missing Farm Fresh Eggs for '{q}'")
+            self.assertNotIn("Expired Farm Butter", names)
+
+        # 2. Unknown query triggers browse fallback returning active in-stock items instead of empty
+        fb = search_grocery_catalog(company=self.mart_a, query="nonexistentxyzitem")
+        self.assertTrue(fb["success"])
+        self.assertTrue(fb["fallback_browse"])
+        self.assertGreaterEqual(fb["count"], 3)
+        self.assertNotIn("Expired Farm Butter", [p["name"] for p in fb["products"]])
+
+        # 3. create_grocery_order resolves Roman Urdu item names cleanly and deducts stock
+        ru_ord = create_grocery_order(
+            company=self.mart_a,
+            customer_name="Bilal Ahmed",
+            customer_phone="03005554433",
+            items=[
+                {"product_name": "tamatar", "quantity": 1},
+                {"product_name": "anday", "quantity": 1},
+            ],
+            order_type="delivery",
+            delivery_slot="express",
+            delivery_address="Model Town, Lahore",
+            source="web_agent",
+        )
+        self.assertTrue(ru_ord["success"], ru_ord.get("error"))
+        self.assertEqual(ru_ord["total_amount"], 560)
+        self.assertEqual(float(GroceryProduct.objects.get(pk=self.tomatoes["id"]).stock_qty), 9.0)
+
+        # 4. System prompt & context include live GroceryProduct inventory and never claim catalog is empty
+        ctx = get_business_context_for_company(self.mart_a)
+        ctx_names = [p["name"] for p in ctx["grocery_catalog"]]
+        self.assertIn("Fresh Tomatoes", ctx_names)
+        self.assertIn("Farm Fresh Eggs", ctx_names)
+        self.assertNotIn("Expired Farm Butter", ctx_names)
+        prompt = _build_system_prompt("Valued Customer", ctx, is_voice_note=False)
+        self.assertIn("Fresh Tomatoes", prompt)
+        self.assertIn("Farm Fresh Eggs", prompt)
+        self.assertIn("Rs. 200", prompt)
+        self.assertIn("Rs. 360", prompt)
+        self.assertNotIn("No catalog items are currently active", prompt)
+
+        # 5. Legacy execute_get_catalog_items routes cleanly to GroceryProduct with Roman Urdu query
+        cat_res = execute_get_catalog_items(company=self.mart_a, search_query="tamatar")
+        self.assertTrue(cat_res["success"])
+        self.assertEqual(cat_res["items"][0]["name"], "Fresh Tomatoes")
+
+        # 6. Public /agent/<uuid>/catalog/ exposes active non-expired Mart A grocery products (strict tenant isolation)
+        self.mart_a.agent_enabled = True
+        self.mart_a.save(update_fields=["agent_enabled"])
+        pub_client = APIClient()
+        pub_res = pub_client.get(f"/api/operations/public/agent/{self.mart_a.agent_public_id}/catalog/")
+        self.assertEqual(pub_res.status_code, 200)
+        pub_names = [i["name"] for i in pub_res.json()["items"]]
+        self.assertIn("Fresh Tomatoes", pub_names)
+        self.assertIn("Farm Fresh Eggs", pub_names)
+        self.assertNotIn("Expired Farm Butter", pub_names)

@@ -79,8 +79,7 @@ BUSINESS_TYPES = {
         "keywords": ["grocery", "general store", "mart", "supermarket", "kiryana", "store"],
         "modules": ["orders", "products", "stock_alerts", "returns", "deliveries",
                     "my_deliveries", "customers", "inventory", "suppliers", "expenses"],
-        "owner_menu": ["orders", "products", "stock_alerts", "returns", "customers",
-                       "deliveries", "suppliers", "reports"],
+        "owner_menu": ["products", "orders", "stock_alerts", "customers", "suppliers", "reports"],
         "templates": {
             "Manager": ["orders", "products", "pos", "inventory", "suppliers", "reports", "expenses", "deliveries"],
             "Cashier": ["orders", "pos", "customers"],
