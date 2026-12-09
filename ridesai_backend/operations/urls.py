@@ -160,4 +160,5 @@ urlpatterns = [
     path("clinic/", include("operations.clinic_ops_urls")),
     path("retail/", include("operations.retail_urls")),
     path("grocery/", include("operations.grocery_ops_urls")),
+    path("integrations/", include("operations.integrations_urls")),
 ]

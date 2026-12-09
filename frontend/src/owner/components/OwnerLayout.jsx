@@ -1,6 +1,7 @@
 
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { FiShare2 } from "react-icons/fi";
 import { useAuth } from "../../context/AuthContext";
 import { moduleIcon } from "../../constants/modules";
 import OwnerSidebar from "./OwnerSidebar";
@@ -131,6 +132,7 @@ export default function OwnerLayout({ title, subtitle, action, locked = false, c
           { to: "/owner/calls", icon: "📞", label: "Calls" },
           { to: "/owner/knowledge", icon: "📚", label: "Knowledge base" },
           { to: "/owner/channels", icon: "🔗", label: "Channels & links" },
+          { to: "/owner/integrations", icon: <FiShare2 size={16} />, label: "Sheets & Webhooks" },
         ],
       },
       {
