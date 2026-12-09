@@ -19,6 +19,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from billing.services import approve_company, get_access_state
+from companies.features import get_company_feature_flags
 from companies.models import Company
 
 from .models import EmailVerificationToken, User, seed_default_roles
@@ -55,7 +56,9 @@ def _role_label(user):
 
 def _resolve_redirect(user):
     if user.is_superuser or user.role == User.ROLE_SUPERADMIN:
-        return "disabled", "/login"
+        if getattr(settings, "RIDESAI_SINGLE_CLIENT_MODE", False):
+            return "disabled", "/login"
+        return "ok", "/superadmin"
     if not user.company:
         return "disabled", "/login"
 
@@ -87,13 +90,22 @@ def _resolve_redirect(user):
 
 def _business_info(user):
     if not user.company:
-        return {"owner_nav": [], "business_label": ""}
+        return {
+            "owner_nav": [],
+            "business_label": "",
+            "country": "US",
+            "country_display": "United States",
+            "feature_flags": get_company_feature_flags(None),
+        }
     c = user.company
     bt = c.business_type
     return {
         "owner_nav": owner_nav_for(bt),
         "business_label": BUSINESS_TYPES[business_key(bt)]["label"],
         "business_type": bt,
+        "country": c.country,
+        "country_display": c.get_country_display(),
+        "feature_flags": get_company_feature_flags(c),
         "subscription_status": c.subscription_status,
         "trial_ends_at": c.trial_ends_at,
         "is_manual_override": c.is_manual_override,
@@ -155,6 +167,7 @@ class RegisterAPIView(APIView):
                 now = timezone.now()
                 company = Company.objects.create(
                     name=business_name,
+                    country=d.get("country", Company.COUNTRY_US),
                     business_type=d.get("business_type", ""),
                     address=d.get("business_address", ""),
                     is_registered=d.get("is_registered", False),
@@ -436,10 +449,14 @@ class LoginAPIView(APIView):
         if not user:
             user = matched_user
 
-        if user.is_superuser or user.role == User.ROLE_SUPERADMIN:
-            return Response({"error": "Platform-admin access is not part of the RidesAI business application."}, status=403)
+        is_superadmin = bool(user.is_superuser or user.role == User.ROLE_SUPERADMIN)
+        if is_superadmin and getattr(settings, "RIDESAI_SINGLE_CLIENT_MODE", False):
+            return Response(
+                {"error": "Platform-admin access is not part of the RidesAI business application."},
+                status=403,
+            )
 
-        if not user.email_verified:
+        if not is_superadmin and not user.email_verified:
             return Response(
                 {
                     "error": "Please verify your email address before logging in.",
@@ -450,7 +467,7 @@ class LoginAPIView(APIView):
             )
 
         # Ensure company is active/approved if user has a company
-        if user.company:
+        if not is_superadmin and user.company:
             if not user.company.is_approved:
                 if user.company.is_manual_override or user.company.subscription_status == "active":
                     user.company.is_approved = True
@@ -477,6 +494,7 @@ class LoginAPIView(APIView):
                 "email": user.email,
                 "role": user.role,
                 "role_name": _role_name(user),
+                "is_superuser": bool(user.is_superuser),
                 "modules": user.get_modules(),
                 "permissions": user.get_permissions(),
                 "company_name": user.company.name if user.company else "",

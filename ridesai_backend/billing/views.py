@@ -17,6 +17,7 @@ from accounts.permissions import IsOwner
 from companies.models import Company, Plan
 from companies.plans import get_default_plan
 from .models import CheckoutSession, PaymentTransaction, WebhookEvent
+from .pricing import build_pricing_config
 from .services import (refresh_grace_state, sync_company_from_subscription, get_access_state, ACTIVE_STATUSES, PAST_DUE_STATUSES, ENDED_STATUSES)
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,19 @@ class PublicPlansAPIView(APIView):
             "price": str(plan.price),
             "currency": plan.currency,
         } for plan in plans])
+
+
+class PublicPricingConfigAPIView(APIView):
+    """
+    Public fixed-tier pricing & local currency display config (`?country=US|GB|PK`).
+    All subscriptions remain fixed tiers billed strictly in USD via Polar checkout.
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        country = request.query_params.get("country") or "US"
+        return Response(build_pricing_config(country))
 
 
 # ------------------------------------------------------------

@@ -17,6 +17,12 @@ const BUSINESS_TYPES = [
   "Other",
 ];
 
+const COUNTRY_OPTIONS = [
+  { value: "US", label: "United States (USA)" },
+  { value: "GB", label: "United Kingdom (UK)" },
+  { value: "PK", label: "Pakistan" },
+];
+
 const initial = {
   first_name: "",
   username: "",
@@ -25,6 +31,7 @@ const initial = {
   password: "",
   cnic: "",
   business_name: "",
+  country: "US",
   business_type: "Restaurant",
   custom_type: "",
   business_address: "",
@@ -125,7 +132,7 @@ export default function Register() {
       const backendErrors = {};
       const knownFields = [
         "first_name", "username", "email", "phone", "password", "cnic",
-        "business_name", "business_type", "business_address",
+        "business_name", "country", "business_type", "business_address",
         "registration_number", "business_registration_document",
         "cnic_front", "cnic_back", "passport_size_photo",
       ];
@@ -261,6 +268,21 @@ export default function Register() {
                   <legend>Business information</legend>
                   <div className="au-grid">
                     {input("Business name", "business_name", { required: true, placeholder: "Enter business name" })}
+                    <div className="au-field">
+                      <label htmlFor="country">Country *</label>
+                      <select
+                        id="country"
+                        name="country"
+                        value={form.country}
+                        onChange={change}
+                        aria-invalid={!!fieldErrors.country}
+                      >
+                        {COUNTRY_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                      {fieldErrors.country && <small className="au-field-error">{fieldErrors.country}</small>}
+                    </div>
                     <div className="au-field">
                       <label htmlFor="business_type">Business type *</label>
                       <select

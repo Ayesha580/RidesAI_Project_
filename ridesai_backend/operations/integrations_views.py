@@ -1,5 +1,6 @@
 """
-Owner-Scoped Integration API Views (Google Sheets Live Sync & Department Webhooks).
+Owner-Scoped & SuperAdmin-Assisted Integration API Views
+(Google Sheets Live Sync & Multi-Department Webhooks).
 """
 
 from urllib.parse import urlparse
@@ -7,11 +8,15 @@ from urllib.parse import urlparse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import IsCompanyPaymentActive, IsOwner
+from accounts.models import User
+from accounts.permissions import IsCompanyPaymentActive
+from companies.features import has_company_feature
+from companies.models import Company
 from .integrations_service import (
     GOOGLE_APPS_SCRIPT_TEMPLATE,
     GOOGLE_SHEETS_SETUP_INSTRUCTIONS,
@@ -20,6 +25,77 @@ from .integrations_service import (
     retry_delivery_log,
 )
 from .models import DepartmentWebhook, GoogleSheetConnection, IntegrationDeliveryLog
+
+
+def _is_superadmin(user) -> bool:
+    return bool(
+        user
+        and user.is_authenticated
+        and (user.is_superuser or getattr(user, "role", "") == User.ROLE_SUPERADMIN)
+    )
+
+
+class IsOwnerOrSuperAdminForIntegrations(BasePermission):
+    """
+    - SuperAdmin / superuser: unconditionally allowed (can pass `company_id` for assisted setup).
+    - Regular users: must be active-subscription Owner AND have `integrations_sheets_webhooks` enabled.
+    """
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+
+        if _is_superadmin(user):
+            return True
+
+        if getattr(user, "role", "") != User.ROLE_OWNER:
+            return False
+
+        if not IsCompanyPaymentActive().has_permission(request, view):
+            return False
+
+        fresh_company = (
+            Company.objects.filter(pk=user.company_id)
+            .only("id", "country", "feature_overrides")
+            .first()
+            if getattr(user, "company_id", None)
+            else None
+        )
+        if not has_company_feature(fresh_company, "integrations_sheets_webhooks"):
+            raise PermissionDenied({
+                "detail": "Google Sheets & External POS Webhooks are not enabled for your region or plan.",
+                "code": "feature_not_enabled",
+                "feature": "integrations_sheets_webhooks",
+            })
+
+        return True
+
+
+def _resolve_target_company(request, require_for_superadmin: bool = True) -> Company:
+    if _is_superadmin(request.user):
+        raw_id = request.query_params.get("company_id") or request.data.get("company_id")
+        if raw_id not in (None, ""):
+            try:
+                cid = int(raw_id)
+            except (TypeError, ValueError):
+                raise ValidationError({"company_id": "Invalid company_id."})
+            return get_object_or_404(Company, pk=cid)
+        if request.user.company:
+            return request.user.company
+        if require_for_superadmin:
+            raise ValidationError({"company_id": "company_id is required for SuperAdmin assisted setup."})
+        return None
+    return request.user.company
+
+
+def _resolve_scoped_object(model_cls, request, pk):
+    if _is_superadmin(request.user):
+        raw_id = request.query_params.get("company_id") or request.data.get("company_id")
+        if raw_id not in (None, ""):
+            return get_object_or_404(model_cls, pk=pk, company_id=raw_id)
+        return get_object_or_404(model_cls, pk=pk)
+    return get_object_or_404(model_cls, pk=pk, company=request.user.company)
 
 
 def _validate_http_url(raw_url: str) -> str:
@@ -35,6 +111,7 @@ def _validate_http_url(raw_url: str) -> str:
 def _serialize_sheet(conn: GoogleSheetConnection) -> dict:
     return {
         "id": conn.id,
+        "company_id": conn.company_id,
         "name": conn.name,
         "webhook_url": conn.webhook_url,
         "orders_sheet_name": conn.orders_sheet_name,
@@ -52,6 +129,7 @@ def _serialize_sheet(conn: GoogleSheetConnection) -> dict:
 def _serialize_webhook(hook: DepartmentWebhook) -> dict:
     return {
         "id": hook.id,
+        "company_id": hook.company_id,
         "name": hook.name,
         "department": hook.department,
         "target_url": hook.target_url,
@@ -67,6 +145,7 @@ def _serialize_webhook(hook: DepartmentWebhook) -> dict:
 def _serialize_log(log: IntegrationDeliveryLog) -> dict:
     return {
         "id": log.id,
+        "company_id": log.company_id,
         "integration_type": log.integration_type,
         "target_id": log.target_id,
         "target_name": log.target_name,
@@ -83,7 +162,7 @@ def _serialize_log(log: IntegrationDeliveryLog) -> dict:
     }
 
 
-def _sample_test_payload(company, vertical_override: str = "") -> dict:
+def _sample_test_payload(company: Company, vertical_override: str = "") -> dict:
     btype = (vertical_override or getattr(company, "business_type", "") or "all").strip().lower() or "all"
     now_iso = timezone.now().isoformat()
     return {
@@ -101,8 +180,11 @@ def _sample_test_payload(company, vertical_override: str = "") -> dict:
     }
 
 
+INTEGRATION_PERMS = [IsAuthenticated, IsOwnerOrSuperAdminForIntegrations]
+
+
 class GoogleSheetScriptGuideAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def get(self, request):
         return Response({
@@ -112,13 +194,15 @@ class GoogleSheetScriptGuideAPIView(APIView):
 
 
 class GoogleSheetConnectionListCreateAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def get(self, request):
-        rows = GoogleSheetConnection.objects.filter(company=request.user.company).order_by("-created_at", "-id")
+        company = _resolve_target_company(request)
+        rows = GoogleSheetConnection.objects.filter(company=company).order_by("-created_at", "-id")
         return Response({"results": [_serialize_sheet(c) for c in rows]})
 
     def post(self, request):
+        company = _resolve_target_company(request)
         name = str(request.data.get("name") or "").strip()[:160]
         webhook_url = _validate_http_url(str(request.data.get("webhook_url") or ""))
         if not name:
@@ -136,7 +220,7 @@ class GoogleSheetConnectionListCreateAPIView(APIView):
         is_active = request.data.get("is_active", True)
 
         conn = GoogleSheetConnection.objects.create(
-            company=request.user.company,
+            company=company,
             name=name,
             webhook_url=webhook_url,
             orders_sheet_name=orders_tab,
@@ -149,10 +233,10 @@ class GoogleSheetConnectionListCreateAPIView(APIView):
 
 
 class GoogleSheetConnectionDetailAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def patch(self, request, pk):
-        conn = get_object_or_404(GoogleSheetConnection, pk=pk, company=request.user.company)
+        conn = _resolve_scoped_object(GoogleSheetConnection, request, pk)
         updated_fields = []
 
         if "name" in request.data:
@@ -192,18 +276,17 @@ class GoogleSheetConnectionDetailAPIView(APIView):
         return Response(_serialize_sheet(conn))
 
     def delete(self, request, pk):
-        conn = get_object_or_404(GoogleSheetConnection, pk=pk, company=request.user.company)
+        conn = _resolve_scoped_object(GoogleSheetConnection, request, pk)
         conn.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class GoogleSheetConnectionTestAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def post(self, request, pk):
-        conn = get_object_or_404(GoogleSheetConnection, pk=pk, company=request.user.company)
-        company = request.user.company
-        payload = _sample_test_payload(company)
+        conn = _resolve_scoped_object(GoogleSheetConnection, request, pk)
+        payload = _sample_test_payload(conn.company)
         log = deliver_to_google_sheet(
             conn=conn,
             event_type="integration.test",
@@ -216,13 +299,15 @@ class GoogleSheetConnectionTestAPIView(APIView):
 
 
 class DepartmentWebhookListCreateAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def get(self, request):
-        rows = DepartmentWebhook.objects.filter(company=request.user.company).order_by("-created_at", "-id")
+        company = _resolve_target_company(request)
+        rows = DepartmentWebhook.objects.filter(company=company).order_by("-created_at", "-id")
         return Response({"results": [_serialize_webhook(w) for w in rows]})
 
     def post(self, request):
+        company = _resolve_target_company(request)
         name = str(request.data.get("name") or "").strip()[:160]
         target_url = _validate_http_url(str(request.data.get("target_url") or ""))
         if not name:
@@ -243,7 +328,7 @@ class DepartmentWebhookListCreateAPIView(APIView):
         is_active = request.data.get("is_active", True)
 
         hook = DepartmentWebhook.objects.create(
-            company=request.user.company,
+            company=company,
             name=name,
             department=department,
             target_url=target_url,
@@ -255,10 +340,10 @@ class DepartmentWebhookListCreateAPIView(APIView):
 
 
 class DepartmentWebhookDetailAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def patch(self, request, pk):
-        hook = get_object_or_404(DepartmentWebhook, pk=pk, company=request.user.company)
+        hook = _resolve_scoped_object(DepartmentWebhook, request, pk)
         updated_fields = []
 
         if "name" in request.data:
@@ -299,19 +384,18 @@ class DepartmentWebhookDetailAPIView(APIView):
         return Response(_serialize_webhook(hook))
 
     def delete(self, request, pk):
-        hook = get_object_or_404(DepartmentWebhook, pk=pk, company=request.user.company)
+        hook = _resolve_scoped_object(DepartmentWebhook, request, pk)
         hook.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class DepartmentWebhookTestAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def post(self, request, pk):
-        hook = get_object_or_404(DepartmentWebhook, pk=pk, company=request.user.company)
-        company = request.user.company
+        hook = _resolve_scoped_object(DepartmentWebhook, request, pk)
         dept = hook.department if hook.department and hook.department != "all" else ""
-        payload = _sample_test_payload(company, vertical_override=dept)
+        payload = _sample_test_payload(hook.company, vertical_override=dept)
         log = deliver_to_webhook(
             hook=hook,
             event_type="integration.test",
@@ -323,10 +407,11 @@ class DepartmentWebhookTestAPIView(APIView):
 
 
 class IntegrationDeliveryLogListAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def get(self, request):
-        qs = IntegrationDeliveryLog.objects.filter(company=request.user.company).order_by("-created_at", "-id")
+        company = _resolve_target_company(request)
+        qs = IntegrationDeliveryLog.objects.filter(company=company).order_by("-created_at", "-id")
         itype = str(request.query_params.get("integration_type") or "").strip()
         if itype in (IntegrationDeliveryLog.TYPE_GOOGLE_SHEET, IntegrationDeliveryLog.TYPE_WEBHOOK):
             qs = qs.filter(integration_type=itype)
@@ -339,10 +424,10 @@ class IntegrationDeliveryLogListAPIView(APIView):
 
 
 class IntegrationDeliveryLogRetryAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsCompanyPaymentActive, IsOwner]
+    permission_classes = INTEGRATION_PERMS
 
     def post(self, request, pk):
-        log = get_object_or_404(IntegrationDeliveryLog, pk=pk, company=request.user.company)
+        log = _resolve_scoped_object(IntegrationDeliveryLog, request, pk)
         new_log = retry_delivery_log(log)
         return Response({"log": _serialize_log(new_log)})
 

@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from .features import get_company_feature_flags
 from .models import (
     Company,
     CatalogCategory,
@@ -13,11 +14,18 @@ from .models import (
 
 
 class CompanySerializer(serializers.ModelSerializer):
+    country_display = serializers.CharField(source="get_country_display", read_only=True)
+    feature_flags = serializers.SerializerMethodField()
+
     class Meta:
         model = Company
         fields = [
             "id",
             "name",
+            "country",
+            "country_display",
+            "feature_overrides",
+            "feature_flags",
             "business_type",
             "address",
             "is_registered",
@@ -36,7 +44,10 @@ class CompanySerializer(serializers.ModelSerializer):
             "stripe_subscription_id",
             "grace_period_ends_at",
         ]
-        read_only_fields = ["id", "approved_at"]
+        read_only_fields = ["id", "approved_at", "feature_overrides", "feature_flags", "country_display"]
+
+    def get_feature_flags(self, obj):
+        return get_company_feature_flags(obj)
 
 
 class CatalogCategorySerializer(serializers.ModelSerializer):

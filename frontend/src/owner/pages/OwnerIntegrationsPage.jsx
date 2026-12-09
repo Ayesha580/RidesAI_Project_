@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   FiBookOpen,
   FiCheckCircle,
@@ -6,6 +7,7 @@ import {
   FiEye,
   FiEyeOff,
   FiLink2,
+  FiLock,
   FiPause,
   FiPlay,
   FiPlus,
@@ -16,6 +18,7 @@ import {
 } from "react-icons/fi";
 import { SiGooglesheets } from "react-icons/si";
 import OwnerLayout from "../components/OwnerLayout";
+import { useAuth } from "../../context/AuthContext";
 import { errorText } from "../../api/axiosClient";
 import {
   createGoogleSheet,
@@ -74,6 +77,10 @@ function departmentLabel(val) {
 }
 
 export default function OwnerIntegrationsPage() {
+  const { user } = useAuth();
+  const isFeatureEnabled = Boolean(
+    user?.is_superuser || user?.feature_flags?.integrations_sheets_webhooks
+  );
   const [activeTab, setActiveTab] = useState("sheets");
   const [sheets, setSheets] = useState([]);
   const [webhooks, setWebhooks] = useState([]);
@@ -134,6 +141,10 @@ export default function OwnerIntegrationsPage() {
   }, [logTypeFilter, logStatusFilter]);
 
   const loadAll = useCallback(async () => {
+    if (!isFeatureEnabled) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const [sh, wh, lg] = await Promise.all([
@@ -149,7 +160,7 @@ export default function OwnerIntegrationsPage() {
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [isFeatureEnabled, showToast]);
 
   useEffect(() => {
     loadAll();
@@ -369,14 +380,39 @@ export default function OwnerIntegrationsPage() {
       </button>
     );
 
-  const headerActions = (
+  const headerActions = isFeatureEnabled ? (
     <div className="ri-header-actions">
       <button type="button" className="ri-btn" onClick={openGuideModal}>
         <FiBookOpen size={15} /> How to Connect Google Sheets (2-Min Guide)
       </button>
       {primaryActionButton}
     </div>
-  );
+  ) : null;
+
+  if (!isFeatureEnabled) {
+    return (
+      <OwnerLayout
+        title="Google Sheets & External POS"
+        subtitle="Automatically send live orders, appointments, and customer records to your Google Sheet or existing software."
+      >
+        <div className="ri-empty" style={{ borderStyle: "solid" }}>
+          <div className="ri-empty-icon">
+            <FiLock />
+          </div>
+          <h3>Google Sheets & POS Webhooks Not Enabled</h3>
+          <p>
+            Google Sheets Live Auto-Sync and Multi-Department External Software Webhooks are included on
+            USA &amp; UK plans, or can be enabled for your workspace by Rides AI Support.
+          </p>
+          <div className="ri-header-actions">
+            <Link to="/owner/settings?tab=billing" className="ri-btn ri-btn-primary" style={{ textDecoration: "none" }}>
+              View Plan &amp; Billing Options
+            </Link>
+          </div>
+        </div>
+      </OwnerLayout>
+    );
+  }
 
   return (
     <OwnerLayout

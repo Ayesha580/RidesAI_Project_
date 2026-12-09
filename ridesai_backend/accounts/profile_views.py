@@ -4,6 +4,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from companies.features import get_company_feature_flags
+
 from .permissions import IsOwner
 
 PROFILE_PERMS = [IsAuthenticated, IsOwner]
@@ -26,6 +28,9 @@ def _profile_json(user):
         "business_email": c.email if c else "",
         "business_phone": c.phone if c else "",
         "address": c.address if c else "",
+        "country": c.country if c else "US",
+        "country_display": c.get_country_display() if c else "United States",
+        "feature_flags": get_company_feature_flags(c),
     }
 
 

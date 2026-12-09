@@ -15,6 +15,7 @@ from rest_framework.views import APIView
 
 from accounts.models import User
 from accounts.modules import BUSINESS_TYPES, business_key
+from companies.features import FEATURE_KEYS, get_company_feature_flags
 from companies.models import Company
 from operations.models import (
     AgentConversation,
@@ -29,7 +30,8 @@ class IsSuperAdminUser(BasePermission):
     message = "Super Admin privileges (is_superuser) are required to access platform endpoints."
 
     def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated and request.user.is_superuser)
+        u = request.user
+        return bool(u and u.is_authenticated and (u.is_superuser or getattr(u, "role", "") == User.ROLE_SUPERADMIN))
 
 
 def _company_is_active(company: Company) -> bool:
@@ -164,6 +166,10 @@ class SuperAdminCompaniesAPIView(APIView):
                 "id": c.id,
                 "name": c.name,
                 "owner_email": owner_emails.get(c.id) or c.email or "",
+                "country": c.country or Company.COUNTRY_US,
+                "country_display": c.get_country_display(),
+                "feature_overrides": c.feature_overrides or {},
+                "feature_flags": get_company_feature_flags(c),
                 "business_type": c.business_type or "general",
                 "vertical_key": vkey,
                 "vertical_label": BUSINESS_TYPES.get(vkey, {}).get("label", vkey.title()),
@@ -225,6 +231,70 @@ class SuperAdminCompanyStatusAPIView(APIView):
             "is_active": _company_is_active(company),
             "status": company.status,
             "payment_status": company.payment_status,
+            "audit_log_id": log.id,
+        }, status=200)
+
+
+class SuperAdminCompanyFeaturesAPIView(APIView):
+    """PATCH /api/superadmin/companies/<int:pk>/features/"""
+    permission_classes = [IsAuthenticated, IsSuperAdminUser]
+
+    def patch(self, request, pk):
+        company = get_object_or_404(Company, pk=pk)
+        prev_country = company.country
+        prev_overrides = dict(company.feature_overrides or {})
+        updated_fields = []
+
+        if "country" in request.data:
+            raw_country = str(request.data.get("country") or "").strip().upper()
+            valid_codes = {code for code, _ in Company.COUNTRY_CHOICES}
+            if raw_country not in valid_codes:
+                return Response(
+                    {"country": f"Invalid country '{raw_country}'. Must be one of: US, GB, PK."},
+                    status=400,
+                )
+            company.country = raw_country
+            updated_fields.append("country")
+
+        if "feature_overrides" in request.data:
+            raw_overrides = request.data.get("feature_overrides")
+            if not isinstance(raw_overrides, dict):
+                return Response({"feature_overrides": "Must be a JSON object of feature flags."}, status=400)
+            cleaned = dict(company.feature_overrides or {})
+            for key, val in raw_overrides.items():
+                if key not in FEATURE_KEYS:
+                    continue
+                if val is None:
+                    cleaned.pop(key, None)
+                else:
+                    cleaned[key] = bool(val)
+            company.feature_overrides = cleaned
+            updated_fields.append("feature_overrides")
+
+        if updated_fields:
+            company.save(update_fields=updated_fields)
+
+        log = PlatformAuditLog.objects.create(
+            actor=request.user,
+            actor_email=request.user.email or request.user.username,
+            action="company_region_features_updated",
+            target_company=company,
+            target_company_name=company.name,
+            details={
+                "previous_country": prev_country,
+                "new_country": company.country,
+                "previous_overrides": prev_overrides,
+                "new_overrides": company.feature_overrides or {},
+            },
+        )
+
+        return Response({
+            "id": company.id,
+            "name": company.name,
+            "country": company.country,
+            "country_display": company.get_country_display(),
+            "feature_overrides": company.feature_overrides or {},
+            "feature_flags": get_company_feature_flags(company),
             "audit_log_id": log.id,
         }, status=200)
 

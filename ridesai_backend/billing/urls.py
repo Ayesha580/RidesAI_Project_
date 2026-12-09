@@ -7,11 +7,13 @@ from .views import (
     CustomerSessionAPIView,
     PolarWebhookAPIView,
     PublicPlansAPIView,
+    PublicPricingConfigAPIView,
     ResumeSubscriptionAPIView,SelectPlanAPIView
 )
 
 urlpatterns = [
     path("plans/", PublicPlansAPIView.as_view()),
+    path("pricing-config/", PublicPricingConfigAPIView.as_view(), name="billing-pricing-config"),
     path("overview/", BillingOverviewAPIView.as_view()),
     path("customer-session/", CustomerSessionAPIView.as_view()),
     path("complete-renewal/", CompleteRenewalAPIView.as_view()),
