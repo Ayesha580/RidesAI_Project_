@@ -269,3 +269,56 @@ class EmailVerificationTests(TestCase):
         )
         self.assertEqual(res_new_login.status_code, 200)
         self.assertIn("access", res_new_login.data)
+
+
+class SuperAdminLoginTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.superuser = User.objects.create_superuser(
+            username="platform_superadmin",
+            email="super@ridesai.test",
+            password="SuperPass123!",
+            email_verified=False,
+        )
+        self.role_superadmin = User.objects.create_user(
+            username="role_superadmin",
+            email="rolesuper@ridesai.test",
+            password="SuperPass123!",
+            role=User.ROLE_SUPERADMIN,
+            email_verified=False,
+        )
+
+    @override_settings(RIDESAI_SINGLE_CLIENT_MODE=False)
+    def test_superadmin_and_superuser_can_login_when_single_client_mode_false(self):
+        for ident in ("platform_superadmin", "super@ridesai.test", "role_superadmin"):
+            res = self.client.post(
+                "/api/accounts/login/",
+                {"username": ident, "password": "SuperPass123!"},
+                format="json",
+            )
+            self.assertEqual(res.status_code, 200, res.data)
+            self.assertIn("access", res.data)
+            self.assertIn("refresh", res.data)
+            self.assertEqual(res.data["access_state"], "ok")
+            self.assertEqual(res.data["redirect"], "/superadmin")
+            self.assertEqual(res.data["user"]["role"], User.ROLE_SUPERADMIN)
+
+            authed = APIClient()
+            authed.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access']}")
+            me_res = authed.get("/api/accounts/me/")
+            self.assertEqual(me_res.status_code, 200)
+            self.assertEqual(me_res.data["redirect"], "/superadmin")
+
+            ov_res = authed.get("/api/superadmin/overview/")
+            self.assertEqual(ov_res.status_code, 200)
+
+    @override_settings(RIDESAI_SINGLE_CLIENT_MODE=True)
+    def test_superadmin_login_blocked_when_single_client_mode_true(self):
+        for ident in ("platform_superadmin", "role_superadmin"):
+            res = self.client.post(
+                "/api/accounts/login/",
+                {"username": ident, "password": "SuperPass123!"},
+                format="json",
+            )
+            self.assertEqual(res.status_code, 403)
+            self.assertIn("Platform-admin access is not part of the RidesAI business application.", res.data["error"])

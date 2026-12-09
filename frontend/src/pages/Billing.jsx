@@ -7,6 +7,10 @@ import { Loading } from "../components/Guards";
 import Footer from "../components/Footer";
 import Navbar from "../components/Navbar";
 import OwnerLayout from "../owner/components/OwnerLayout";
+import RegionalCurrencySwitcher, {
+  USD_BILLING_NOTE,
+  formatConvertedLocalPrice,
+} from "../components/RegionalCurrencySwitcher";
 import { useAuth } from "../context/AuthContext";
 import "../styles/Landing.css";
 import "../styles/auth.css";
@@ -38,8 +42,21 @@ export default function Billing() {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
   const [info, setInfo] = useState(null);
+  const [regionCountry, setRegionCountry] = useState(user?.country || "US");
+  const [pricingCfg, setPricingCfg] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (user?.country) setRegionCountry(user.country);
+  }, [user?.country]);
+
+  useEffect(() => {
+    billingApi
+      .pricingConfig(regionCountry)
+      .then(({ data }) => setPricingCfg(data))
+      .catch(() => {});
+  }, [regionCountry]);
 
   const load = useCallback(async () => {
     try {
@@ -143,10 +160,18 @@ export default function Billing() {
               <span className={`bl-badge ${st.tone}`}>{st.label}</span>
             </div>
 
+            <div style={{ marginBottom: 12 }}>
+              <RegionalCurrencySwitcher country={regionCountry} onChange={setRegionCountry} compact />
+            </div>
+
             <div className="bl-price">
-              <strong>${info.amount_due ?? "-"}</strong>
+              <strong>{formatConvertedLocalPrice(info.amount_due, regionCountry, pricingCfg)}</strong>
               <small>/ {info.billing_cycle || "month"}</small>
             </div>
+            <p style={{ margin: "6px 0 12px", fontSize: 12.5, color: "#77717f" }}>
+              {pricingCfg?.billing_note || USD_BILLING_NOTE}
+              {regionCountry !== "US" && info.amount_due != null ? ` (USD checkout: $${info.amount_due})` : ""}
+            </p>
 
             {trialPct !== null && (
               <div className="bl-trial">

@@ -307,3 +307,199 @@ class IntegrationSheetsAndWebhooksTests(TestCase):
         sig = compute_webhook_signature("whsec_secret", raw)
         self.assertTrue(verify_webhook_signature("whsec_secret", raw, sig))
         self.assertFalse(verify_webhook_signature("whsec_other", raw, sig))
+
+
+class RegionalFeatureGatingAndPricingTests(TestCase):
+    def setUp(self):
+        self.us_co = Company.objects.create(
+            name="Manhattan Eats US",
+            country=Company.COUNTRY_US,
+            business_type="restaurant",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.gb_co = Company.objects.create(
+            name="London Clinic UK",
+            country=Company.COUNTRY_GB,
+            business_type="clinic",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.pk_co = Company.objects.create(
+            name="Lahore Spice PK",
+            country=Company.COUNTRY_PK,
+            business_type="restaurant",
+            status=Company.STATUS_ACTIVE,
+            payment_status=Company.PAYMENT_OK,
+            subscription_status=Company.SUBSCRIPTION_ACTIVE,
+        )
+        self.us_owner = User.objects.create_user(
+            username="reg_us_owner", email="us@test.com", password="Password123!",
+            role=User.ROLE_OWNER, company=self.us_co,
+        )
+        self.gb_owner = User.objects.create_user(
+            username="reg_gb_owner", email="gb@test.com", password="Password123!",
+            role=User.ROLE_OWNER, company=self.gb_co,
+        )
+        self.pk_owner = User.objects.create_user(
+            username="reg_pk_owner", email="pk@test.com", password="Password123!",
+            role=User.ROLE_OWNER, company=self.pk_co,
+        )
+        self.superadmin = User.objects.create_superuser(
+            username="reg_superadmin", email="super@ridesai.test", password="Password123!",
+        )
+
+        self.us_client = APIClient()
+        self.us_client.force_authenticate(user=self.us_owner)
+        self.gb_client = APIClient()
+        self.gb_client.force_authenticate(user=self.gb_owner)
+        self.pk_client = APIClient()
+        self.pk_client.force_authenticate(user=self.pk_owner)
+        self.sa_client = APIClient()
+        self.sa_client.force_authenticate(user=self.superadmin)
+
+    def test_uk_us_vs_pk_feature_flags_and_403_enforcement(self):
+        from django.conf import settings
+        self.assertEqual(settings.BILLING_GRACE_DAYS, 3)
+
+        # US & GB get all 4 flags True via /api/accounts/me/
+        us_me = self.us_client.get("/api/accounts/me/").json()
+        self.assertEqual(us_me["country"], "US")
+        self.assertEqual(us_me["country_display"], "United States")
+        self.assertTrue(us_me["feature_flags"]["integrations_sheets_webhooks"])
+        self.assertTrue(us_me["feature_flags"]["zero_wait_dispatch"])
+        self.assertTrue(us_me["feature_flags"]["modular_addons"])
+        self.assertTrue(us_me["feature_flags"]["developer_api_keys"])
+
+        gb_me = self.gb_client.get("/api/accounts/me/").json()
+        self.assertEqual(gb_me["country"], "GB")
+        self.assertEqual(gb_me["country_display"], "United Kingdom")
+        self.assertTrue(gb_me["feature_flags"]["integrations_sheets_webhooks"])
+
+        # PK gets all 4 flags False by default
+        pk_me = self.pk_client.get("/api/accounts/me/").json()
+        self.assertEqual(pk_me["country"], "PK")
+        self.assertEqual(pk_me["country_display"], "Pakistan")
+        self.assertFalse(pk_me["feature_flags"]["integrations_sheets_webhooks"])
+        self.assertFalse(pk_me["feature_flags"]["zero_wait_dispatch"])
+        self.assertFalse(pk_me["feature_flags"]["modular_addons"])
+        self.assertFalse(pk_me["feature_flags"]["developer_api_keys"])
+
+        # US & GB owners can access integrations (200), PK owner receives clean 403
+        self.assertEqual(self.us_client.get("/api/operations/integrations/sheets/").status_code, 200)
+        self.assertEqual(self.gb_client.get("/api/operations/integrations/webhooks/").status_code, 200)
+        pk_resp = self.pk_client.get("/api/operations/integrations/sheets/")
+        self.assertEqual(pk_resp.status_code, 403)
+        self.assertEqual(pk_resp.json()["code"], "feature_not_enabled")
+
+    def test_superadmin_feature_override_unlocks_pk_integrations(self):
+        from operations.models import PlatformAuditLog
+
+        # Override integrations_sheets_webhooks=True on PK company
+        res = self.sa_client.patch(
+            f"/api/superadmin/companies/{self.pk_co.id}/features/",
+            {"feature_overrides": {"integrations_sheets_webhooks": True}},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["feature_flags"]["integrations_sheets_webhooks"])
+        self.assertFalse(res.json()["feature_flags"]["zero_wait_dispatch"])
+        self.assertTrue(
+            PlatformAuditLog.objects.filter(
+                target_company=self.pk_co,
+                action="company_region_features_updated",
+            ).exists()
+        )
+
+        # PK owner now has access (200) & fresh User object reflects override in /me
+        self.assertEqual(self.pk_client.get("/api/operations/integrations/sheets/").status_code, 200)
+        self.pk_owner.refresh_from_db()
+        self.assertTrue(self.pk_client.get("/api/accounts/me/").json()["feature_flags"]["integrations_sheets_webhooks"])
+
+        # Removing override (null) restores PK default (False -> 403)
+        res_reset = self.sa_client.patch(
+            f"/api/superadmin/companies/{self.pk_co.id}/features/",
+            {"feature_overrides": {"integrations_sheets_webhooks": None}},
+            format="json",
+        )
+        self.assertEqual(res_reset.status_code, 200)
+        self.assertFalse(res_reset.json()["feature_flags"]["integrations_sheets_webhooks"])
+        self.assertEqual(self.pk_client.get("/api/operations/integrations/sheets/").status_code, 403)
+
+    def test_public_pricing_config_for_us_gb_pk(self):
+        anon = APIClient()
+
+        us_cfg = anon.get("/api/billing/pricing-config/?country=US").json()
+        self.assertEqual(us_cfg["pricing_model"], "fixed")
+        self.assertEqual(us_cfg["billing_currency"], "USD")
+        self.assertEqual(us_cfg["display_currency"]["symbol"], "$")
+        self.assertEqual(us_cfg["plans"][0]["usd_price"], 90.86)
+        self.assertEqual(us_cfg["plans"][0]["display_price_formatted"], "$90.86")
+
+        gb_cfg = anon.get("/api/billing/pricing-config/?country=GB").json()
+        self.assertEqual(gb_cfg["billing_currency"], "USD")
+        self.assertEqual(gb_cfg["display_currency"]["code"], "GBP")
+        self.assertEqual(gb_cfg["display_currency"]["symbol"], "£")
+        self.assertEqual(gb_cfg["plans"][0]["usd_price"], 90.86)
+        self.assertEqual(gb_cfg["plans"][0]["display_price_formatted"], "£71.78")
+
+        pk_cfg = anon.get("/api/billing/pricing-config/?country=PK").json()
+        self.assertEqual(pk_cfg["billing_currency"], "USD")
+        self.assertEqual(pk_cfg["display_currency"]["code"], "PKR")
+        self.assertEqual(pk_cfg["display_currency"]["symbol"], "Rs.")
+        self.assertEqual(pk_cfg["plans"][0]["usd_price"], 35.0)
+        self.assertEqual(pk_cfg["plans"][0]["display_price_formatted"], "Rs. 9,730")
+        self.assertIn("billed in USD", pk_cfg["billing_note"])
+
+    @patch("operations.integrations_service.requests.post")
+    def test_superadmin_assisted_integration_setup_for_other_company(self, mock_post):
+        mock_post.return_value = MagicMock(status_code=200, text='{"ok":true}')
+
+        # SuperAdmin can create & test Google Sheet on behalf of PK company via company_id
+        sh_create = self.sa_client.post(
+            f"/api/operations/integrations/sheets/?company_id={self.pk_co.id}",
+            {
+                "name": "Assisted PK Sheet",
+                "webhook_url": "https://script.google.com/macros/s/pk-assisted/exec",
+            },
+            format="json",
+        )
+        self.assertEqual(sh_create.status_code, 201)
+        sh_id = sh_create.json()["id"]
+        self.assertEqual(sh_create.json()["company_id"], self.pk_co.id)
+
+        sh_test = self.sa_client.post(f"/api/operations/integrations/sheets/{sh_id}/test/?company_id={self.pk_co.id}")
+        self.assertEqual(sh_test.status_code, 200)
+        self.assertEqual(sh_test.json()["log"]["status"], "success")
+        self.assertEqual(sh_test.json()["log"]["company_id"], self.pk_co.id)
+
+        # US owner CANNOT access PK company's assisted resources even by passing ?company_id=
+        us_impersonate = self.us_client.get(f"/api/operations/integrations/sheets/?company_id={self.pk_co.id}")
+        self.assertEqual(us_impersonate.status_code, 200)
+        self.assertEqual(us_impersonate.json()["results"], [])
+        self.assertEqual(
+            self.us_client.delete(f"/api/operations/integrations/sheets/{sh_id}/?company_id={self.pk_co.id}").status_code,
+            404,
+        )
+
+        # SuperAdmin can list PK logs and create/test a Webhook for PK company
+        wh_create = self.sa_client.post(
+            "/api/operations/integrations/webhooks/",
+            {
+                "company_id": self.pk_co.id,
+                "name": "Assisted PK Webhook",
+                "department": "restaurant",
+                "target_url": "https://erp.lahorespice.pk/hooks/rides",
+            },
+            format="json",
+        )
+        self.assertEqual(wh_create.status_code, 201)
+        wh_test = self.sa_client.post(f"/api/operations/integrations/webhooks/{wh_create.json()['id']}/test/")
+        self.assertEqual(wh_test.status_code, 200)
+        self.assertEqual(wh_test.json()["log"]["company_id"], self.pk_co.id)
+
+        logs_res = self.sa_client.get(f"/api/operations/integrations/logs/?company_id={self.pk_co.id}")
+        self.assertEqual(logs_res.status_code, 200)
+        self.assertEqual(logs_res.json()["count"], 2)

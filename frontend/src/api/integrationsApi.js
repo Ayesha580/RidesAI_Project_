@@ -1,5 +1,11 @@
 import axiosClient, { API } from "./axiosClient";
 
+function companyParams(companyId, extra = {}) {
+  const params = { ...extra };
+  if (companyId) params.company_id = companyId;
+  return params;
+}
+
 export function getLocalTestReceiverUrl() {
   return `${API}/operations/integrations/test-receiver/`;
 }
@@ -9,60 +15,94 @@ export async function getAppsScriptGuide() {
   return data;
 }
 
-export async function listGoogleSheets() {
-  const { data } = await axiosClient.get("/operations/integrations/sheets/");
+export async function listGoogleSheets(companyId = null) {
+  const { data } = await axiosClient.get("/operations/integrations/sheets/", {
+    params: companyParams(companyId),
+  });
   return data?.results || [];
 }
 
-export async function createGoogleSheet(payload) {
-  const { data } = await axiosClient.post("/operations/integrations/sheets/", payload);
+export async function createGoogleSheet(payload, companyId = null) {
+  const body = companyId ? { ...payload, company_id: companyId } : payload;
+  const { data } = await axiosClient.post("/operations/integrations/sheets/", body, {
+    params: companyParams(companyId),
+  });
   return data;
 }
 
-export async function updateGoogleSheet(id, payload) {
-  const { data } = await axiosClient.patch(`/operations/integrations/sheets/${id}/`, payload);
+export async function updateGoogleSheet(id, payload, companyId = null) {
+  const body = companyId ? { ...payload, company_id: companyId } : payload;
+  const { data } = await axiosClient.patch(`/operations/integrations/sheets/${id}/`, body, {
+    params: companyParams(companyId),
+  });
   return data;
 }
 
-export async function deleteGoogleSheet(id) {
-  await axiosClient.delete(`/operations/integrations/sheets/${id}/`);
+export async function deleteGoogleSheet(id, companyId = null) {
+  await axiosClient.delete(`/operations/integrations/sheets/${id}/`, {
+    params: companyParams(companyId),
+  });
 }
 
-export async function testGoogleSheet(id) {
-  const { data } = await axiosClient.post(`/operations/integrations/sheets/${id}/test/`);
+export async function testGoogleSheet(id, companyId = null) {
+  const { data } = await axiosClient.post(
+    `/operations/integrations/sheets/${id}/test/`,
+    companyId ? { company_id: companyId } : {},
+    { params: companyParams(companyId) }
+  );
   return data;
 }
 
-export async function listWebhooks() {
-  const { data } = await axiosClient.get("/operations/integrations/webhooks/");
+export async function listWebhooks(companyId = null) {
+  const { data } = await axiosClient.get("/operations/integrations/webhooks/", {
+    params: companyParams(companyId),
+  });
   return data?.results || [];
 }
 
-export async function createWebhook(payload) {
-  const { data } = await axiosClient.post("/operations/integrations/webhooks/", payload);
+export async function createWebhook(payload, companyId = null) {
+  const body = companyId ? { ...payload, company_id: companyId } : payload;
+  const { data } = await axiosClient.post("/operations/integrations/webhooks/", body, {
+    params: companyParams(companyId),
+  });
   return data;
 }
 
-export async function updateWebhook(id, payload) {
-  const { data } = await axiosClient.patch(`/operations/integrations/webhooks/${id}/`, payload);
+export async function updateWebhook(id, payload, companyId = null) {
+  const body = companyId ? { ...payload, company_id: companyId } : payload;
+  const { data } = await axiosClient.patch(`/operations/integrations/webhooks/${id}/`, body, {
+    params: companyParams(companyId),
+  });
   return data;
 }
 
-export async function deleteWebhook(id) {
-  await axiosClient.delete(`/operations/integrations/webhooks/${id}/`);
+export async function deleteWebhook(id, companyId = null) {
+  await axiosClient.delete(`/operations/integrations/webhooks/${id}/`, {
+    params: companyParams(companyId),
+  });
 }
 
-export async function testWebhook(id) {
-  const { data } = await axiosClient.post(`/operations/integrations/webhooks/${id}/test/`);
+export async function testWebhook(id, companyId = null) {
+  const { data } = await axiosClient.post(
+    `/operations/integrations/webhooks/${id}/test/`,
+    companyId ? { company_id: companyId } : {},
+    { params: companyParams(companyId) }
+  );
   return data;
 }
 
-export async function listIntegrationLogs(params = {}) {
-  const { data } = await axiosClient.get("/operations/integrations/logs/", { params });
+export async function listIntegrationLogs(params = {}, companyId = null) {
+  const { data } = await axiosClient.get("/operations/integrations/logs/", {
+    params: companyParams(companyId, params),
+  });
   return data?.results || [];
 }
 
-export async function retryIntegrationLog(id) {
-  const { data } = await axiosClient.post(`/operations/integrations/logs/${id}/retry/`);
+export async function retryIntegrationLog(id, companyId = null) {
+  const { data } = await axiosClient.post(
+    `/operations/integrations/logs/${id}/retry/`,
+    companyId ? { company_id: companyId } : {},
+    { params: companyParams(companyId) }
+  );
   return data;
 }

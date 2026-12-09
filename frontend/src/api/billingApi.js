@@ -2,6 +2,8 @@ import axiosClient from "./axiosClient";
 
 export const billingApi = {
   plans: () => axiosClient.get("/billing/plans/"),
+  pricingConfig: (country) =>
+    axiosClient.get("/billing/pricing-config/", { params: country ? { country } : {} }),
   submitManualPayment: (formData) => axiosClient.post("/billing/manual-payment/", formData),
   businessEmail: () => axiosClient.get("/billing/business-email/"),
   saveBusinessEmail: (data) => axiosClient.put("/billing/business-email/", data),

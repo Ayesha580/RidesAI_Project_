@@ -11,7 +11,7 @@ const ROLE_HOME = {
   employee: "/staff/dashboard",
   Employee: "/staff/dashboard",
   staff: "/staff/dashboard",
-  superadmin: "/admin/dashboard",
+  superadmin: "/superadmin",
 };
 
 export const isUserOverrideOrActive = (user) =>
@@ -26,6 +26,10 @@ export const homeFor = (user) => {
   const roleLower = String(user?.role || "").toLowerCase();
   const roleNameLower = String(user?.role_name || "").toLowerCase();
   const modules = Array.isArray(user?.modules) ? user.modules : [];
+
+  if (user?.is_superuser || roleLower === "superadmin") {
+    return "/superadmin";
+  }
 
   if (roleLower === "kitchen" || roleNameLower.includes("kitchen")) {
     return "/kitchen/dashboard";
@@ -64,7 +68,10 @@ export function SuperAdminGuard({ children }) {
   const { user, loading } = useAuth();
   if (loading) return <Loading />;
   if (!user) return <Navigate to="/login" replace />;
-  if (!user.is_superuser) return <Navigate to={homeFor(user)} replace />;
+  const isSuperAdmin = Boolean(
+    user.is_superuser || String(user.role || "").toLowerCase() === "superadmin"
+  );
+  if (!isSuperAdmin) return <Navigate to={homeFor(user)} replace />;
   return children;
 }
 

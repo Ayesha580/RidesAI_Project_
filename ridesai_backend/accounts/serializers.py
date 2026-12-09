@@ -3,6 +3,7 @@ import re
 from rest_framework import serializers
 
 from .models import User
+from companies.models import Company
 from companies.serializers import CompanySerializer
 
 
@@ -47,6 +48,11 @@ class RegisterSerializer(serializers.Serializer):
 
     # Business
     business_name = serializers.CharField()
+    country = serializers.ChoiceField(
+        choices=Company.COUNTRY_CHOICES,
+        required=False,
+        default=Company.COUNTRY_US,
+    )
     business_type = serializers.CharField(required=False, allow_blank=True)
     business_address = serializers.CharField(required=False, allow_blank=True)
     is_registered = serializers.BooleanField(required=False, default=False)

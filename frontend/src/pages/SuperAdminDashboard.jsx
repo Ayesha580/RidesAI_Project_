@@ -3,7 +3,21 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { superAdminApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
+import AssistedIntegrationsModal from "../components/AssistedIntegrationsModal";
 import logo from "../assets/logo.webp";
+
+const COUNTRY_BADGES = {
+  US: { label: "USA", bg: "#eff6ff", color: "#1d4ed8", border: "#bfdbfe" },
+  GB: { label: "UK", bg: "#f5f3ff", color: "#6d28d9", border: "#ddd6fe" },
+  PK: { label: "Pakistan", bg: "#ecfdf5", color: "#047857", border: "#a7f3d0" },
+};
+
+const FEATURE_LIST = [
+  { key: "integrations_sheets_webhooks", label: "Sheets & Webhooks", desc: "Google Sheets live sync & POS webhooks" },
+  { key: "zero_wait_dispatch", label: "Zero-Wait Dispatch", desc: "Auto-dispatch & real-time routing" },
+  { key: "modular_addons", label: "Modular Add-ons", desc: "Extended vertical modules" },
+  { key: "developer_api_keys", label: "Developer API Keys", desc: "Programmatic API & webhook secrets" },
+];
 
 function formatRs(val) {
   const num = Number(val || 0);
@@ -25,6 +39,13 @@ export default function SuperAdminDashboard() {
   const [busyId, setBusyId] = useState(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+
+  // Region & Features Modal + Assisted Setup Modal
+  const [featureModalCompany, setFeatureModalCompany] = useState(null);
+  const [featureCountry, setFeatureCountry] = useState("US");
+  const [featureOverrides, setFeatureOverrides] = useState({});
+  const [featureSaving, setFeatureSaving] = useState(false);
+  const [assistedCompany, setAssistedCompany] = useState(null);
 
   const loadAll = useCallback(async () => {
     setError("");
@@ -70,6 +91,54 @@ export default function SuperAdminDashboard() {
       setError(errorText(e));
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const openFeatureModal = (comp) => {
+    setFeatureModalCompany(comp);
+    setFeatureCountry(comp.country || "US");
+    setFeatureOverrides({ ...(comp.feature_overrides || {}) });
+  };
+
+  const cycleOverride = (key) => {
+    setFeatureOverrides((prev) => {
+      const next = { ...prev };
+      const cur = next[key];
+      if (cur === undefined || cur === null) {
+        next[key] = true;
+      } else if (cur === true) {
+        next[key] = false;
+      } else {
+        next[key] = null; // Remove override (back to region default)
+      }
+      return next;
+    });
+  };
+
+  const handleSaveRegionFeatures = async (e) => {
+    e.preventDefault();
+    if (!featureModalCompany) return;
+    setFeatureSaving(true);
+    setError("");
+    try {
+      const payloadOverrides = {};
+      FEATURE_LIST.forEach(({ key }) => {
+        if (key in featureOverrides) {
+          payloadOverrides[key] = featureOverrides[key];
+        }
+      });
+      await superAdminApi.updateCompanyFeatures(featureModalCompany.id, {
+        country: featureCountry,
+        feature_overrides: payloadOverrides,
+      });
+      setNotice(`Updated region & feature flags for ${featureModalCompany.name}.`);
+      setTimeout(() => setNotice(""), 3500);
+      setFeatureModalCompany(null);
+      await loadAll();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setFeatureSaving(false);
     }
   };
 
@@ -296,27 +365,47 @@ export default function SuperAdminDashboard() {
                 <thead>
                   <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", textAlign: "left" }}>
                     <th style={{ padding: "10px 8px" }}>Business</th>
+                    <th style={{ padding: "10px 8px" }}>Country</th>
                     <th style={{ padding: "10px 8px" }}>Vertical</th>
                     <th style={{ padding: "10px 8px" }}>Status</th>
                     <th style={{ padding: "10px 8px", textAlign: "right" }}>Orders</th>
                     <th style={{ padding: "10px 8px", textAlign: "right" }}>AI Chats</th>
                     <th style={{ padding: "10px 8px", textAlign: "right" }}>Voice Quota</th>
-                    <th style={{ padding: "10px 8px", textAlign: "right" }}>Action</th>
+                    <th style={{ padding: "10px 8px", textAlign: "right" }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {companies.length === 0 ? (
                     <tr>
-                      <td colSpan={7} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>
+                      <td colSpan={8} style={{ padding: 24, textAlign: "center", color: "#94a3b8" }}>
                         No businesses match your current filters.
                       </td>
                     </tr>
                   ) : (
-                    companies.map((c) => (
+                    companies.map((c) => {
+                      const cBadge = COUNTRY_BADGES[c.country || "US"] || COUNTRY_BADGES.US;
+                      const sheetsEnabled = Boolean(c.feature_flags?.integrations_sheets_webhooks);
+                      return (
                       <tr key={c.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                         <td style={{ padding: "11px 8px" }}>
                           <div style={{ fontWeight: 700, color: "#0f172a" }}>{c.name}</div>
                           <div style={{ fontSize: 11.5, color: "#64748b" }}>{c.owner_email || "No owner email"}</div>
+                        </td>
+                        <td style={{ padding: "11px 8px" }}>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              padding: "3px 9px",
+                              borderRadius: 999,
+                              background: cBadge.bg,
+                              color: cBadge.color,
+                              border: `1px solid ${cBadge.border}`,
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {cBadge.label}
+                          </span>
                         </td>
                         <td style={{ padding: "11px 8px" }}>
                           <span style={{ fontSize: 11.5, fontWeight: 600, padding: "3px 9px", borderRadius: 999, background: "#f8fafc", border: "1px solid #e2e8f0" }}>
@@ -343,26 +432,62 @@ export default function SuperAdminDashboard() {
                           {c.messages_used} / {c.message_limit}
                         </td>
                         <td style={{ padding: "11px 8px", textAlign: "right" }}>
-                          <button
-                            type="button"
-                            disabled={busyId === c.id}
-                            onClick={() => handleToggleStatus(c)}
-                            style={{
-                              padding: "6px 12px",
-                              borderRadius: 8,
-                              border: "none",
-                              fontWeight: 700,
-                              fontSize: 12,
-                              cursor: busyId === c.id ? "not-allowed" : "pointer",
-                              background: c.is_active ? "#fee2e2" : "#ff77ff",
-                              color: c.is_active ? "#b91c1c" : "#ffffff",
-                            }}
-                          >
-                            {busyId === c.id ? "..." : c.is_active ? "Suspend" : "Activate"}
-                          </button>
+                          <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                            <button
+                              type="button"
+                              onClick={() => openFeatureModal(c)}
+                              style={{
+                                padding: "6px 10px",
+                                borderRadius: 8,
+                                border: "1px solid #e9d5ff",
+                                background: "#fdf4ff",
+                                color: "#86198f",
+                                fontWeight: 700,
+                                fontSize: 11.5,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Region &amp; Features
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAssistedCompany(c)}
+                              title={sheetsEnabled ? "Configure Google Sheets & Webhooks" : "Assisted Setup (SuperAdmin Override)"}
+                              style={{
+                                padding: "6px 10px",
+                                borderRadius: 8,
+                                border: "1px solid #e2e8f0",
+                                background: "#fff",
+                                color: "#334155",
+                                fontWeight: 700,
+                                fontSize: 11.5,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Assisted Setup
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === c.id}
+                              onClick={() => handleToggleStatus(c)}
+                              style={{
+                                padding: "6px 12px",
+                                borderRadius: 8,
+                                border: "none",
+                                fontWeight: 700,
+                                fontSize: 12,
+                                cursor: busyId === c.id ? "not-allowed" : "pointer",
+                                background: c.is_active ? "#fee2e2" : "#ff77ff",
+                                color: c.is_active ? "#b91c1c" : "#ffffff",
+                              }}
+                            >
+                              {busyId === c.id ? "..." : c.is_active ? "Suspend" : "Activate"}
+                            </button>
+                          </div>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>
@@ -406,6 +531,112 @@ export default function SuperAdminDashboard() {
           </section>
         )}
       </main>
+
+      {/* Modal: Country & Feature Flag Overrides */}
+      {featureModalCompany && (
+        <div className="ri-modal-backdrop" onClick={() => setFeatureModalCompany(null)}>
+          <div className="ri-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="ri-modal-head">
+              <div>
+                <h2>Region &amp; Feature Flags — {featureModalCompany.name}</h2>
+                <p>Change tenant region (US / UK / Pakistan) or override individual capabilities.</p>
+              </div>
+              <button type="button" className="ri-icon-btn" onClick={() => setFeatureModalCompany(null)}>
+                ✕
+              </button>
+            </div>
+
+            <form className="ri-form" onSubmit={handleSaveRegionFeatures}>
+              <div>
+                <label className="ri-label">Business Country / Region</label>
+                <select
+                  className="ri-select"
+                  value={featureCountry}
+                  onChange={(e) => setFeatureCountry(e.target.value)}
+                >
+                  <option value="US">United States (USA — Add-ons Enabled)</option>
+                  <option value="GB">United Kingdom (UK — Add-ons Enabled)</option>
+                  <option value="PK">Pakistan (Core Features Default)</option>
+                </select>
+              </div>
+
+              <div>
+                <div className="ri-label-row">
+                  <span className="ri-label">Feature Overrides (click to cycle: Default → On → Off)</span>
+                  <button
+                    type="button"
+                    className="ri-link-btn"
+                    onClick={() => {
+                      const reset = {};
+                      FEATURE_LIST.forEach(({ key }) => {
+                        reset[key] = null;
+                      });
+                      setFeatureOverrides(reset);
+                    }}
+                  >
+                    Reset to Region Defaults
+                  </button>
+                </div>
+
+                <div style={{ display: "grid", gap: 10 }}>
+                  {FEATURE_LIST.map((f) => {
+                    const ov = featureOverrides[f.key];
+                    const regionDefault = featureCountry === "US" || featureCountry === "GB";
+                    const effective = ov === true ? true : ov === false ? false : regionDefault;
+                    const badgeTxt =
+                      ov === true
+                        ? "Override: Enabled"
+                        : ov === false
+                        ? "Override: Disabled"
+                        : `Region Default (${regionDefault ? "On" : "Off"})`;
+
+                    return (
+                      <div
+                        key={f.key}
+                        onClick={() => cycleOverride(f.key)}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 12,
+                          padding: "11px 14px",
+                          borderRadius: 12,
+                          border: "1px solid #f0e8f1",
+                          background: "#faf7fb",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 13.5, color: "#292331" }}>{f.label}</div>
+                          <div style={{ fontSize: 12, color: "#77717f" }}>{f.desc}</div>
+                        </div>
+                        <span className={`ri-pill ${effective ? "active" : "paused"}`}>{badgeTxt}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="ri-modal-foot">
+                <button type="button" className="ri-btn" onClick={() => setFeatureModalCompany(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="ri-btn ri-btn-primary" disabled={featureSaving}>
+                  {featureSaving ? "Saving..." : "Save Region & Features"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: SuperAdmin Assisted Google Sheets & POS Webhook Setup */}
+      {assistedCompany && (
+        <AssistedIntegrationsModal
+          company={assistedCompany}
+          onClose={() => setAssistedCompany(null)}
+        />
+      )}
     </div>
   );
 }

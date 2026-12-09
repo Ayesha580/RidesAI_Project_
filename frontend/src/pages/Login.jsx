@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { authApi } from "../api/authApi";
 import { clearTokens, errorText } from "../api/axiosClient";
+import { homeFor } from "../components/Guards";
 import { useAuth } from "../context/AuthContext";
 import Footer from "../components/Footer";
 import Navbar from "../components/Navbar";
@@ -33,6 +34,15 @@ export default function Login() {
     try {
       const { data } = await authApi.login(form);
       const me = await signIn(data);
+      const activeUser = me || data?.user;
+      const isSuperAdmin = Boolean(
+        activeUser?.is_superuser ||
+        String(activeUser?.role || "").toLowerCase() === "superadmin"
+      );
+      if (isSuperAdmin) {
+        navigate(homeFor(activeUser), { replace: true });
+        return;
+      }
       const isOverrideOrActive = Boolean(
         me?.is_manual_override ||
         me?.subscription_status === "active" ||
@@ -44,7 +54,7 @@ export default function Login() {
       if (isOverrideOrActive && (data.redirect === "/select-plan" || data.redirect === "/billing")) {
         navigate("/owner/dashboard", { replace: true });
       } else {
-        navigate(me?.redirect || data.redirect, { replace: true });
+        navigate(me?.redirect || data.redirect || homeFor(activeUser), { replace: true });
       }
     } catch (err) {
       const responseData = err?.response?.data;

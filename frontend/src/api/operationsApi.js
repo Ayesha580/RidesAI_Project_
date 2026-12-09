@@ -302,6 +302,8 @@ export const superAdminApi = {
   listCompanies: (params = {}) => api.get("/superadmin/companies/", { params }),
   updateCompanyStatus: (id, is_active, reason = "") =>
     api.patch(`/superadmin/companies/${id}/status/`, { is_active, reason }),
+  updateCompanyFeatures: (id, data) =>
+    api.patch(`/superadmin/companies/${id}/features/`, data),
   listAuditLogs: () => api.get("/superadmin/audit-logs/"),
 };
 

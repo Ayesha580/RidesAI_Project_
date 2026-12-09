@@ -72,7 +72,18 @@ class Company(models.Model):
     ]
 
     # Business
+    COUNTRY_US = "US"
+    COUNTRY_GB = "GB"
+    COUNTRY_PK = "PK"
+    COUNTRY_CHOICES = [
+        (COUNTRY_US, "United States"),
+        (COUNTRY_GB, "United Kingdom"),
+        (COUNTRY_PK, "Pakistan"),
+    ]
+
     name = models.CharField(max_length=200, unique=True)
+    country = models.CharField(max_length=2, choices=COUNTRY_CHOICES, default=COUNTRY_US, db_index=True)
+    feature_overrides = models.JSONField(default=dict, blank=True)
     business_type = models.CharField(max_length=100, blank=True)
     address = models.TextField(blank=True)
     is_registered = models.BooleanField(default=False)

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { billingApi } from "../../../api/billingApi";
 import { errorText } from "../../../api/axiosClient";
+import { useAuth } from "../../../context/AuthContext";
+import RegionalCurrencySwitcher, {
+  USD_BILLING_NOTE,
+  formatConvertedLocalPrice,
+} from "../../../components/RegionalCurrencySwitcher";
 import { useEffect as useReactEffect, useState as useReactState } from "react";
 
 const STATUS = {
@@ -99,9 +104,23 @@ function ManualClientPanel({ info, suspended }) {
 }
 
 export default function BillingTab({ suspended }) {
+  const { user } = useAuth();
   const [info, setInfo] = useState(null);
+  const [regionCountry, setRegionCountry] = useState(user?.country || "US");
+  const [pricingCfg, setPricingCfg] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (user?.country) setRegionCountry(user.country);
+  }, [user?.country]);
+
+  useEffect(() => {
+    billingApi
+      .pricingConfig(regionCountry)
+      .then(({ data }) => setPricingCfg(data))
+      .catch(() => {});
+  }, [regionCountry]);
 
   const load = useCallback(async () => {
     try {
@@ -179,7 +198,9 @@ export default function BillingTab({ suspended }) {
       ? String(numPrice)
       : numPrice.toFixed(2)
     : null;
-  const priceDisplay = hasNumericPrice ? `$${formattedPrice}` : "-";
+  const priceDisplay = hasNumericPrice
+    ? formatConvertedLocalPrice(formattedPrice, regionCountry, pricingCfg)
+    : "-";
   const payButtonLabel = busy
     ? "Please wait..."
     : hasNumericPrice
@@ -360,10 +381,18 @@ export default function BillingTab({ suspended }) {
             <span className={`se-badge ${st.tone}`}>{st.label}</span>
           </div>
 
+          <div style={{ marginBottom: 12 }}>
+            <RegionalCurrencySwitcher country={regionCountry} onChange={setRegionCountry} compact />
+          </div>
+
           <div className="se-price">
             <strong>{priceDisplay}</strong>
             <small>/ {cycleLabel(info.billing_cycle || "monthly")}</small>
           </div>
+          <p style={{ margin: "6px 0 14px", fontSize: 12.5, color: "#77717f" }}>
+            {pricingCfg?.billing_note || USD_BILLING_NOTE}
+            {regionCountry !== "US" && formattedPrice ? ` (USD checkout: $${formattedPrice})` : ""}
+          </p>
 
           {trialPct !== null && (
             <div className="se-trial">
