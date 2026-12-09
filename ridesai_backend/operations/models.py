@@ -1,3 +1,4 @@
+import secrets
 import uuid
 from decimal import Decimal
 from django.conf import settings
@@ -3424,3 +3425,121 @@ class GroceryOrderItem(models.Model):
 
     def __str__(self):
         return f"{self.quantity} {self.unit} x {self.item_name} ({self.order.order_number})"
+
+
+# ============================================================================
+# External Integrations: Google Sheets Live Auto-Sync & Department Webhooks
+# ============================================================================
+
+
+class GoogleSheetConnection(models.Model):
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="google_sheet_connections",
+        db_index=True,
+    )
+    name = models.CharField(max_length=160)
+    webhook_url = models.URLField(max_length=1000)
+    orders_sheet_name = models.CharField(max_length=120, default="LiveOrders")
+    customers_sheet_name = models.CharField(max_length=120, default="CustomerRecords")
+    sync_orders = models.BooleanField(default=True)
+    sync_customers = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "is_active"], name="op_gsheet_comp_act_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.company_id})"
+
+
+class DepartmentWebhook(models.Model):
+    DEFAULT_EVENTS = ["order.created", "order.updated", "customer.upserted"]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="department_webhooks",
+        db_index=True,
+    )
+    name = models.CharField(max_length=160)
+    department = models.CharField(max_length=64, default="all", db_index=True)
+    target_url = models.URLField(max_length=1000)
+    signing_secret = models.CharField(max_length=128, blank=True, default="")
+    event_types = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    last_triggered_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "is_active", "department"], name="op_dwhook_comp_act_dept_idx"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.signing_secret:
+            self.signing_secret = f"whsec_{secrets.token_hex(24)}"
+        if not self.event_types:
+            self.event_types = list(self.DEFAULT_EVENTS)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} [{self.department}] ({self.company_id})"
+
+
+class IntegrationDeliveryLog(models.Model):
+    TYPE_GOOGLE_SHEET = "google_sheet"
+    TYPE_WEBHOOK = "webhook"
+    TYPE_CHOICES = [
+        (TYPE_GOOGLE_SHEET, "Google Sheet"),
+        (TYPE_WEBHOOK, "Webhook"),
+    ]
+
+    STATUS_SUCCESS = "success"
+    STATUS_FAILED = "failed"
+    STATUS_CHOICES = [
+        (STATUS_SUCCESS, "Success"),
+        (STATUS_FAILED, "Failed"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="integration_delivery_logs",
+        db_index=True,
+    )
+    integration_type = models.CharField(max_length=32, choices=TYPE_CHOICES, db_index=True)
+    target_id = models.PositiveIntegerField(null=True, blank=True)
+    target_name = models.CharField(max_length=160)
+    department = models.CharField(max_length=64, blank=True, default="")
+    event_type = models.CharField(max_length=64, db_index=True)
+    target_url = models.CharField(max_length=1000)
+    payload_json = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, db_index=True)
+    http_status = models.IntegerField(null=True, blank=True)
+    duration_ms = models.IntegerField(default=0)
+    response_snippet = models.TextField(blank=True, default="")
+    error_message = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(
+                fields=["company", "integration_type", "status", "-created_at"],
+                name="op_intlog_comp_tp_st_dt_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"[{self.integration_type}] {self.target_name} {self.event_type} ({self.status})"
