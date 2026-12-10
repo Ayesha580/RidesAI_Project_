@@ -11,9 +11,10 @@ import json
 import logging
 import os
 import re
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Optional, Dict, Any, List
+import uuid
 
 from django.conf import settings
 from django.db import close_old_connections, transaction
@@ -35,6 +36,31 @@ PAKISTAN_CITIES = [
     "Karachi", "Lahore", "Faisalabad", "Rawalpindi", "Gujranwala", "Peshawar",
     "Multan", "Islamabad", "Quetta", "Sialkot", "Hyderabad", "Bahawalpur", "Sargodha"
 ]
+
+DUMMY_PHONES = {
+    "03001234567", "03000000000", "03001111111", "03123456789",
+    "1234567890", "923001234567", "+923001234567", "0000000000"
+}
+
+
+def _json_safe(value: Any) -> Any:
+    """Recursively converts Decimal / UUID / date values into plain JSON-serializable primitives."""
+    if isinstance(value, Decimal):
+        try:
+            if value == value.to_integral_value():
+                return int(value)
+        except Exception:
+            pass
+        return float(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 # ============================================================================
@@ -442,6 +468,123 @@ TOOL_LOG_UNANSWERED_QUESTION = {
                 },
             },
             "required": ["question"],
+        },
+    },
+}
+
+TOOL_EDIT_ACTIVE_ORDER = {
+    "type": "function",
+    "function": {
+        "name": "edit_active_order",
+        "description": (
+            "Modifies an existing non-finalized order (status: new, pending, or confirmed only; "
+            "strictly blocks delivered, collected, completed, or cancelled orders). "
+            "Supports adding catalog items, removing items, updating quantities (with real-time stock & total recalculation), and updating notes."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "order_number": {
+                    "type": "string",
+                    "description": "Order number to edit (e.g. 'ORD-1001'). Optional if customer_phone is known.",
+                },
+                "customer_phone": {
+                    "type": "string",
+                    "description": "Customer phone number to locate their latest editable order if order_number is omitted.",
+                },
+                "add_items": {
+                    "type": "array",
+                    "description": "Catalog items to add to the order.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "quantity": {"type": "integer", "minimum": 1},
+                            "special_instructions": {"type": "string"},
+                        },
+                        "required": ["name", "quantity"],
+                    },
+                },
+                "remove_items": {
+                    "type": "array",
+                    "description": "List of item names to remove completely from the order.",
+                    "items": {"type": "string"},
+                },
+                "set_quantities": {
+                    "type": "array",
+                    "description": "Items whose total order quantity should be set to an exact number (0 removes the item).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "quantity": {"type": "integer", "minimum": 0},
+                        },
+                        "required": ["name", "quantity"],
+                    },
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Updated or extra kitchen/order notes.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
+TOOL_CREATE_DISPATCH_TICKET = {
+    "type": "function",
+    "function": {
+        "name": "create_dispatch_ticket",
+        "description": (
+            "Creates a Zero-Wait Cross-Department Dispatch ticket sending items/requests directly to a target department "
+            "(e.g. 'kitchen', 'pharmacy', 'counter', 'reception', 'delivery', 'lab', 'billing')."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "target_department": {
+                    "type": "string",
+                    "description": "Destination department (e.g. 'kitchen', 'pharmacy', 'counter', 'reception', 'delivery').",
+                },
+                "source_department": {
+                    "type": "string",
+                    "description": "Originating department or channel (e.g. 'voice_agent', 'counter', 'reception').",
+                },
+                "customer_name": {"type": "string"},
+                "customer_phone": {"type": "string"},
+                "items_summary": {
+                    "type": "string",
+                    "description": "Clear summary of items or request to prepare (e.g. '2x Zinger Burger, 1x Fries').",
+                },
+                "priority": {
+                    "type": "string",
+                    "enum": ["normal", "urgent"],
+                },
+                "notes": {"type": "string"},
+                "order_number": {
+                    "type": "string",
+                    "description": "Optional order reference number (e.g. 'ORD-1001') to attach.",
+                },
+            },
+            "required": ["target_department", "items_summary"],
+        },
+    },
+}
+
+TOOL_CHECK_DISPATCH_STATUS = {
+    "type": "function",
+    "function": {
+        "name": "check_dispatch_status",
+        "description": "Checks the live status of cross-department dispatch tickets by ticket_code, customer_phone, or target_department.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ticket_code": {"type": "string", "description": "Dispatch ticket code (e.g. 'DSP-1001')."},
+                "customer_phone": {"type": "string"},
+                "target_department": {"type": "string"},
+            },
+            "required": [],
         },
     },
 }
@@ -3807,7 +3950,7 @@ def execute_create_order(
         }
         if assigned_rider_name:
             response_payload["assigned_rider_name"] = assigned_rider_name
-        return response_payload
+        return _json_safe(response_payload)
 
     except Exception as e:
         logger.error(f"[Tool: create_order] Failed to create order: {e}", exc_info=True)
@@ -4127,6 +4270,890 @@ def execute_submit_return_request(
     except Exception as e:
         logger.error(f"[Tool: submit_return_request] Error: {e}", exc_info=True)
         return {"success": False, "error": str(e)}
+
+
+EDITABLE_ORDER_STATUSES = {
+    Order.STATUS_NEW,
+    Order.STATUS_PENDING,
+    Order.STATUS_CONFIRMED,
+}
+
+
+def _match_catalog_item_for_edit(company: Company, name_req: str) -> Optional[CatalogItem]:
+    clean = str(name_req or "").strip()
+    if not clean:
+        return None
+    item = (
+        CatalogItem.objects.select_for_update()
+        .filter(company=company, is_available=True, name__iexact=clean)
+        .first()
+    )
+    if not item:
+        item = (
+            CatalogItem.objects.select_for_update()
+            .filter(company=company, is_available=True, name__icontains=clean)
+            .first()
+        )
+    if not item:
+        for cand in CatalogItem.objects.select_for_update().filter(company=company, is_available=True):
+            if cand.name.lower() in clean.lower():
+                item = cand
+                break
+    return item
+
+
+def execute_edit_active_order(
+    company: Company,
+    order_number: Optional[str] = None,
+    customer_phone: Optional[str] = None,
+    add_items: Optional[List[Dict[str, Any]]] = None,
+    remove_items: Optional[List[str]] = None,
+    set_quantities: Optional[List[Dict[str, Any]]] = None,
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Atomically edits an active (new/pending/confirmed) Order inside a DB transaction,
+    recalculating line totals, order subtotal/total, inventory stock & StockMovements.
+    Strictly blocks finalized orders (delivered, collected, completed, cancelled, etc.)
+    and enforces `has_company_feature(company, "zero_wait_dispatch")`.
+    """
+    from companies.features import has_company_feature
+
+    if not has_company_feature(company, "zero_wait_dispatch"):
+        return {
+            "success": False,
+            "code": "feature_not_enabled",
+            "error": "Voice order editing is not enabled for your region or plan.",
+        }
+
+    clean_ord = str(order_number or "").strip().lstrip("#")
+    clean_phone = str(customer_phone or "").strip()
+    add_list = add_items if isinstance(add_items, list) else []
+    rem_list = [str(x).strip() for x in (remove_items or []) if str(x or "").strip()]
+    qty_list = set_quantities if isinstance(set_quantities, list) else []
+
+    if not add_list and not rem_list and not qty_list and notes is None:
+        return {"success": False, "error": "Please specify items to add/remove, quantities to update, or updated notes."}
+
+    try:
+        with transaction.atomic():
+            qs = Order.objects.select_for_update().filter(company=company)
+            order = None
+            if clean_ord:
+                order = (
+                    qs.filter(order_number__iexact=clean_ord).first()
+                    or qs.filter(order_number__icontains=clean_ord).order_by("-created_at").first()
+                )
+            elif clean_phone:
+                digits = re.sub(r"\D", "", clean_phone)
+                suffix = digits[-10:] if len(digits) >= 10 else clean_phone
+                phone_qs = qs.filter(customer_phone__icontains=suffix).order_by("-created_at")
+                order = phone_qs.filter(status__in=list(EDITABLE_ORDER_STATUSES)).first() or phone_qs.first()
+            else:
+                return {"success": False, "error": "Please provide an order_number or customer_phone to edit an order."}
+
+            if not order:
+                return {"success": False, "error": "No matching order found for this business."}
+
+            cur_status = str(order.status or "").strip().lower()
+            if cur_status not in EDITABLE_ORDER_STATUSES:
+                return {
+                    "success": False,
+                    "error": f"Order #{order.order_number} cannot be edited because its status is already '{order.status}'.",
+                    "order_number": order.order_number,
+                    "status": order.status,
+                }
+
+            order_items = list(OrderItem.objects.select_for_update().filter(order=order))
+            change_log: List[str] = []
+
+            # 1. Remove items
+            for rem_name in rem_list:
+                target_lower = rem_name.lower()
+                matched_oi = next(
+                    (
+                        oi for oi in order_items
+                        if oi.item_name.lower() == target_lower or target_lower in oi.item_name.lower()
+                    ),
+                    None,
+                )
+                if not matched_oi:
+                    transaction.set_rollback(True)
+                    return {"success": False, "error": f"Item '{rem_name}' is not in Order #{order.order_number}."}
+
+                if matched_oi.item_id:
+                    inv = Inventory.objects.select_for_update().filter(company=company, item_id=matched_oi.item_id).first()
+                    if inv and not inv.is_unlimited:
+                        inv.quantity += matched_oi.quantity
+                        inv.save(update_fields=["quantity", "updated_at"])
+                        StockMovement.objects.create(
+                            company=company,
+                            item_id=matched_oi.item_id,
+                            movement_type="add",
+                            quantity=matched_oi.quantity,
+                            note=f"Voice Order Edit (Removed) #{order.order_number}",
+                        )
+                change_log.append(f"Removed {matched_oi.quantity}x {matched_oi.item_name}")
+                order_items.remove(matched_oi)
+                matched_oi.delete()
+
+            # 2. Set explicit quantities on existing items
+            for entry in qty_list:
+                if not isinstance(entry, dict):
+                    continue
+                target_name = str(entry.get("name") or "").strip()
+                if not target_name:
+                    continue
+                try:
+                    new_qty = int(entry.get("quantity", 0))
+                except (TypeError, ValueError):
+                    transaction.set_rollback(True)
+                    return {"success": False, "error": f"Invalid quantity for '{target_name}'."}
+
+                if new_qty < 0:
+                    transaction.set_rollback(True)
+                    return {"success": False, "error": f"Quantity for '{target_name}' cannot be negative."}
+
+                target_lower = target_name.lower()
+                matched_oi = next(
+                    (
+                        oi for oi in order_items
+                        if oi.item_name.lower() == target_lower or target_lower in oi.item_name.lower()
+                    ),
+                    None,
+                )
+                if not matched_oi:
+                    transaction.set_rollback(True)
+                    return {"success": False, "error": f"Item '{target_name}' was not found in Order #{order.order_number}."}
+
+                old_qty = int(matched_oi.quantity or 0)
+                delta = new_qty - old_qty
+                if delta == 0:
+                    continue
+
+                if matched_oi.item_id:
+                    inv = Inventory.objects.select_for_update().filter(company=company, item_id=matched_oi.item_id).first()
+                    if inv and not inv.is_unlimited:
+                        if delta > 0:
+                            if delta > inv.quantity:
+                                transaction.set_rollback(True)
+                                return {
+                                    "success": False,
+                                    "error": f"Insufficient stock for '{matched_oi.item_name}'. Only {inv.quantity} more available.",
+                                }
+                            inv.quantity -= delta
+                            inv.save(update_fields=["quantity", "updated_at"])
+                            StockMovement.objects.create(
+                                company=company,
+                                item_id=matched_oi.item_id,
+                                movement_type="remove",
+                                quantity=delta,
+                                note=f"Voice Order Edit (+{delta}) #{order.order_number}",
+                            )
+                        else:
+                            restore_qty = abs(delta)
+                            inv.quantity += restore_qty
+                            inv.save(update_fields=["quantity", "updated_at"])
+                            StockMovement.objects.create(
+                                company=company,
+                                item_id=matched_oi.item_id,
+                                movement_type="add",
+                                quantity=restore_qty,
+                                note=f"Voice Order Edit (-{restore_qty}) #{order.order_number}",
+                            )
+
+                if new_qty == 0:
+                    change_log.append(f"Removed {matched_oi.item_name}")
+                    order_items.remove(matched_oi)
+                    matched_oi.delete()
+                else:
+                    matched_oi.quantity = new_qty
+                    matched_oi.line_total = Decimal(str(matched_oi.unit_price)) * Decimal(new_qty)
+                    matched_oi.save(update_fields=["quantity", "line_total"])
+                    change_log.append(f"{matched_oi.item_name}: {old_qty} -> {new_qty}")
+
+            # 3. Add catalog items
+            for raw_add in add_list:
+                if not isinstance(raw_add, dict):
+                    continue
+                req_name = str(raw_add.get("name") or "").strip()
+                if not req_name:
+                    continue
+                try:
+                    add_qty = int(raw_add.get("quantity", 1) or 1)
+                except (TypeError, ValueError):
+                    add_qty = 1
+                if add_qty <= 0:
+                    transaction.set_rollback(True)
+                    return {"success": False, "error": f"Quantity for '{req_name}' must be at least 1."}
+
+                cat_item = _match_catalog_item_for_edit(company, req_name)
+                if not cat_item:
+                    transaction.set_rollback(True)
+                    return {"success": False, "error": f"Item '{req_name}' is not available in our catalog."}
+
+                inv = Inventory.objects.select_for_update().filter(company=company, item=cat_item).first()
+                if inv and not inv.is_unlimited:
+                    if add_qty > inv.quantity:
+                        transaction.set_rollback(True)
+                        return {
+                            "success": False,
+                            "error": f"Insufficient stock for '{cat_item.name}'. Only {inv.quantity} left in stock.",
+                        }
+                    inv.quantity -= add_qty
+                    inv.save(update_fields=["quantity", "updated_at"])
+                    StockMovement.objects.create(
+                        company=company,
+                        item=cat_item,
+                        movement_type="remove",
+                        quantity=add_qty,
+                        note=f"Voice Order Edit (Added) #{order.order_number}",
+                    )
+
+                item_note = str(raw_add.get("special_instructions") or "").strip()
+                existing_oi = next(
+                    (oi for oi in order_items if oi.item_id == cat_item.id and not oi.selected_modifiers and not item_note),
+                    None,
+                )
+                if existing_oi:
+                    existing_oi.quantity += add_qty
+                    existing_oi.line_total = Decimal(str(existing_oi.unit_price)) * Decimal(existing_oi.quantity)
+                    existing_oi.save(update_fields=["quantity", "line_total"])
+                else:
+                    unit_price = Decimal(str(cat_item.price))
+                    new_oi = OrderItem.objects.create(
+                        order=order,
+                        item=cat_item,
+                        item_name=cat_item.name,
+                        quantity=add_qty,
+                        unit_price=unit_price,
+                        line_total=unit_price * Decimal(add_qty),
+                        item_notes=item_note,
+                    )
+                    order_items.append(new_oi)
+                change_log.append(f"Added {add_qty}x {cat_item.name}")
+
+            if not order_items:
+                transaction.set_rollback(True)
+                return {
+                    "success": False,
+                    "error": f"Order #{order.order_number} must have at least one item remaining.",
+                }
+
+            new_subtotal = sum((Decimal(str(oi.line_total)) for oi in order_items), Decimal("0.00"))
+            delivery_fee = Decimal(str(order.delivery_fee or "0.00"))
+            new_total = new_subtotal + delivery_fee
+            order.subtotal = new_subtotal
+            order.total = new_total
+            update_fields = ["subtotal", "total", "updated_at"]
+            if notes is not None and str(notes).strip():
+                clean_note = str(notes).strip()
+                order.notes = f"{order.notes} | {clean_note}".strip(" |") if order.notes else clean_note
+                update_fields.append("notes")
+                change_log.append("Updated notes")
+
+            order.save(update_fields=update_fields)
+            OrderEvent.objects.create(
+                company=company,
+                order=order,
+                event_type="updated",
+                from_status=order.status,
+                to_status=order.status,
+                note="; ".join(change_log) or "Voice order updated",
+                metadata={"changes": change_log, "new_total": str(new_total)},
+            )
+
+            items_summary = [
+                {
+                    "name": oi.item_name,
+                    "quantity": _json_safe(oi.quantity),
+                    "unit_price": str(oi.unit_price),
+                    "line_total": str(oi.line_total),
+                }
+                for oi in order_items
+            ]
+            return _json_safe({
+                "success": True,
+                "action": "order_updated",
+                "order_updated": True,
+                "order_reference": order.order_number,
+                "order_number": order.order_number,
+                "status": order.status,
+                "subtotal": str(new_subtotal),
+                "delivery_fee": str(delivery_fee),
+                "total": str(new_total),
+                "notes": order.notes or "",
+                "items": items_summary,
+                "changes": change_log,
+                "message": f"Order #{order.order_number} updated! New total: Rs. {new_total:.2f}.",
+            })
+    except Exception as exc:
+        logger.error(f"[Tool: edit_active_order] Error: {exc}", exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+def execute_create_dispatch_ticket(
+    company: Company,
+    target_department: str,
+    items_summary: str,
+    source_department: str = "voice_agent",
+    customer_name: str = "",
+    customer_phone: str = "",
+    priority: str = "normal",
+    notes: str = "",
+    order_number: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Creates a Zero-Wait Cross-Department DispatchTicket gated by `zero_wait_dispatch`."""
+    from companies.features import has_company_feature
+    from operations.dispatch_views import create_dispatch_ticket_atomic
+
+    if not has_company_feature(company, "zero_wait_dispatch"):
+        return {
+            "success": False,
+            "code": "feature_not_enabled",
+            "error": "Cross-department dispatch is not enabled for your region or plan.",
+        }
+
+    try:
+        order_obj = None
+        if order_number and str(order_number).strip():
+            clean_ord = str(order_number).strip().lstrip("#")
+            order_obj = (
+                Order.objects.filter(company=company, order_number__iexact=clean_ord).first()
+                or Order.objects.filter(company=company, order_number__icontains=clean_ord).order_by("-created_at").first()
+            )
+        ticket = create_dispatch_ticket_atomic(
+            company=company,
+            target_department=target_department,
+            source_department=source_department or "voice_agent",
+            customer_name=customer_name,
+            customer_phone=customer_phone,
+            items_summary=items_summary,
+            notes=notes,
+            priority=priority or "normal",
+            order=order_obj,
+        )
+        return {
+            "success": True,
+            "ticket_code": ticket.ticket_code,
+            "target_department": ticket.target_department,
+            "source_department": ticket.source_department,
+            "status": ticket.status,
+            "priority": ticket.priority,
+            "items_summary": ticket.items_summary,
+            "message": f"Dispatch ticket {ticket.ticket_code} sent to {ticket.target_department}.",
+        }
+    except Exception as exc:
+        logger.error(f"[Tool: create_dispatch_ticket] Error: {exc}", exc_info=True)
+        return {"success": False, "error": str(exc)}
+
+
+def execute_check_dispatch_status(
+    company: Company,
+    ticket_code: Optional[str] = None,
+    customer_phone: Optional[str] = None,
+    target_department: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Checks DispatchTicket live statuses for the tenant when `zero_wait_dispatch` is enabled."""
+    from companies.features import has_company_feature
+    from operations.models import DispatchTicket
+
+    if not has_company_feature(company, "zero_wait_dispatch"):
+        return {
+            "success": False,
+            "code": "feature_not_enabled",
+            "error": "Cross-department dispatch is not enabled for your region or plan.",
+        }
+
+    qs = DispatchTicket.objects.filter(company=company)
+    if ticket_code and str(ticket_code).strip():
+        qs = qs.filter(ticket_code__icontains=str(ticket_code).strip().lstrip("#"))
+    elif customer_phone and str(customer_phone).strip():
+        digits = re.sub(r"\D", "", str(customer_phone))
+        suffix = digits[-10:] if len(digits) >= 10 else str(customer_phone).strip()
+        qs = qs.filter(customer_phone__icontains=suffix)
+    if target_department and str(target_department).strip():
+        qs = qs.filter(target_department__iexact=str(target_department).strip())
+
+    tickets = list(qs.order_by("-created_at")[:5])
+    if not tickets:
+        return {"found": False, "message": "No matching dispatch tickets found."}
+
+    return {
+        "found": True,
+        "tickets": [
+            {
+                "ticket_code": t.ticket_code,
+                "target_department": t.target_department,
+                "status": t.status,
+                "priority": t.priority,
+                "items_summary": t.items_summary,
+                "customer_name": t.customer_name,
+            }
+            for t in tickets
+        ],
+    }
+
+
+_ORDER_EDIT_PHRASES = (
+    "isi order",
+    "mere order",
+    "mere isi order",
+    "this order",
+    "same order",
+    "existing order",
+    "current order",
+    "my order",
+    "order mein",
+    "order me",
+    "note mein",
+    "notes mein",
+    "edit order",
+    "edit my order",
+    "update order",
+    "update my order",
+    "modify order",
+    "change order",
+    "change my order",
+    "add to my order",
+    "remove from my order",
+    "order update",
+    "order edit",
+    "order change",
+    "likh do",
+    "shamil kar",
+    "hata do",
+    "nikal do",
+)
+
+_NEW_ORDER_EXPLICIT_PHRASES = (
+    "new order",
+    "another order",
+    "separate order",
+    "second order",
+    "naya order",
+    "alag order",
+    "doosra order",
+)
+
+_CONFIRMATION_WORDS = {
+    "yes",
+    "yes confirm",
+    "yes confirm it",
+    "yes confirming",
+    "confirm",
+    "confirming",
+    "confirmed",
+    "hanjee",
+    "hanjee krden",
+    "haan",
+    "han",
+    "ji",
+    "ji kar dein",
+    "kar dein",
+    "kar do",
+    "krden",
+    "ok",
+    "okay",
+    "done",
+    "sure",
+    "theek hai",
+    "thik hai",
+    "go ahead",
+    "please do",
+    "bhej do",
+}
+
+
+def _is_explicit_confirmation(message_text: str) -> bool:
+    clean = re.sub(r"[^\w\s]", " ", str(message_text or "").lower()).strip()
+    clean = re.sub(r"\s+", " ", clean)
+    if not clean:
+        return False
+    if clean in _CONFIRMATION_WORDS:
+        return True
+    tokens = clean.split()
+    if len(tokens) <= 5 and any(tok in ("yes", "confirm", "confirming", "hanjee", "haan", "ok", "okay", "done", "krden") for tok in tokens):
+        return True
+    return False
+
+
+def _find_recent_editable_order(
+    company: Optional[Company],
+    sender_phone: str = "",
+    conversation_obj: Optional[Any] = None,
+) -> Optional[Order]:
+    if not company:
+        return None
+    editable_list = list(EDITABLE_ORDER_STATUSES)
+
+    # 1. Check conversation history metadata OR text for order reference first
+    if conversation_obj is not None:
+        try:
+            recent_msgs = conversation_obj.messages.order_by("-created_at", "-id")[:15]
+            for m in recent_msgs:
+                meta = m.metadata if isinstance(m.metadata, dict) else {}
+                summary = meta.get("order_summary") if isinstance(meta.get("order_summary"), dict) else {}
+                ord_num = (summary.get("order_number") or summary.get("order_reference") or "").strip()
+                if ord_num:
+                    matched = Order.objects.filter(
+                        company=company,
+                        order_number__iexact=ord_num,
+                        status__in=editable_list,
+                    ).prefetch_related("items").first()
+                    if matched:
+                        return matched
+                # Fallback regex in assistant text for #RA-... or #ORD-...
+                content_txt = str(getattr(m, "content", "") or "")
+                for match_code in re.findall(r"#?((?:RA|ORD)-[A-Za-z0-9-]+)", content_txt):
+                    matched = Order.objects.filter(
+                        company=company,
+                        order_number__iexact=match_code.strip(),
+                        status__in=editable_list,
+                    ).prefetch_related("items").first()
+                    if matched:
+                        return matched
+        except Exception:
+            pass
+
+    # 2. Fallback: look up recent active editable order by phone (past 6 hours)
+    raw_phone = str(sender_phone or "").strip()
+    if not raw_phone and conversation_obj is not None:
+        raw_phone = str(getattr(conversation_obj, "customer_phone", "") or "").strip()
+    if raw_phone and raw_phone not in DUMMY_PHONES:
+        digits = re.sub(r"\D", "", raw_phone)
+        suffix = digits[-10:] if len(digits) >= 10 else raw_phone
+        if len(suffix) >= 7:
+            cutoff = timezone.now() - timedelta(hours=6)
+            return (
+                Order.objects.filter(
+                    company=company,
+                    customer_phone__icontains=suffix,
+                    status__in=editable_list,
+                    created_at__gte=cutoff,
+                )
+                .prefetch_related("items")
+                .order_by("-created_at")
+                .first()
+            )
+    return None
+
+
+def _detect_order_edit_context(
+    message_text: str,
+    history_messages: Optional[List[Dict[str, Any]]] = None,
+    active_order: Optional[Order] = None,
+) -> bool:
+    if not active_order:
+        return False
+    low_msg = str(message_text or "").lower()
+    if any(p in low_msg for p in _NEW_ORDER_EXPLICIT_PHRASES):
+        return False
+    if any(p in low_msg for p in _ORDER_EDIT_PHRASES):
+        return True
+    if any(p in low_msg for p in ("to your order", "to my order", "from my order", "add note", "with note")):
+        return True
+    ord_ref = str(getattr(active_order, "order_number", "") or "").lower()
+    if ord_ref and ord_ref in low_msg and any(w in low_msg for w in ("add", "remove", "note", "edit", "update", "change", "kar", "extra")):
+        return True
+
+    # If user just replied with short confirmation ("Yes, confirm it."), inspect recent turns
+    if _is_explicit_confirmation(message_text) and history_messages:
+        for h in history_messages[-4:]:
+            h_low = str((h or {}).get("content") or "").lower()
+            if any(p in h_low for p in _NEW_ORDER_EXPLICIT_PHRASES):
+                return False
+            if any(p in h_low for p in _ORDER_EDIT_PHRASES):
+                return True
+            if any(
+                p in h_low
+                for p in (
+                    "to your order",
+                    "from your order",
+                    "to my order",
+                    "from my order",
+                    "confirm the update",
+                    "confirm this update",
+                    "update your order",
+                    "updated order",
+                    "modify your order",
+                    "add to order",
+                    "note on your order",
+                    "i will add",
+                    "i'll add",
+                    "i will remove",
+                    "i'll remove",
+                    "i will update",
+                    "i'll update",
+                    "adding ",
+                )
+            ):
+                return True
+            if ord_ref and ord_ref in h_low and any(
+                w in h_low for w in ("update", "updated", "edit", "modify", "add", "added", "remove", "note", "notes", "confirm")
+            ):
+                return True
+    return False
+
+
+_HALLUCINATED_ORDER_UPDATE_PATTERNS = (
+    "order is updated",
+    "order is now updated",
+    "order has been updated",
+    "order update is confirmed",
+    "order update confirmed",
+    "updated your order",
+    "i have updated your order",
+    "i've updated your order",
+    "i've added",
+    "i have added",
+    "order update kar diya",
+    "order change kar diya",
+)
+
+
+def _reply_claims_order_updated(reply_text: str) -> bool:
+    low = str(reply_text or "").strip().lower()
+    if not low:
+        return False
+    if any(p in low for p in _HALLUCINATED_ORDER_UPDATE_PATTERNS):
+        return True
+    if ("added" in low or "removed" in low or "updated" in low) and ("to your order" in low or "from your order" in low or "your order" in low):
+        if not any(q in low for q in ("?", "would you like", "shall i", "please confirm", "let me confirm")):
+            return True
+    return False
+
+
+def _reroute_create_order_args_to_edit(
+    company: Company,
+    active_order: Order,
+    fn_args: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    When the LLM mistakenly calls `create_order` during an active order modification
+    flow, translate its arguments safely into `execute_edit_active_order` on `active_order`
+    so no duplicate Order record is ever created.
+    """
+    existing_items = list(active_order.items.all())
+    existing_by_name = {oi.item_name.strip().lower(): oi for oi in existing_items}
+
+    add_items: List[Dict[str, Any]] = []
+    set_quantities: List[Dict[str, Any]] = []
+
+    for raw_item in (fn_args.get("items") or []):
+        if not isinstance(raw_item, dict):
+            continue
+        req_name = str(raw_item.get("item_name") or raw_item.get("name") or "").strip()
+        if not req_name:
+            continue
+        try:
+            qty = int(raw_item.get("quantity", 1) or 1)
+        except (TypeError, ValueError):
+            qty = 1
+        instr = str(raw_item.get("special_instructions") or raw_item.get("item_notes") or "").strip()
+
+        req_low = req_name.lower()
+        matched_oi = existing_by_name.get(req_low)
+        if not matched_oi:
+            for k, oi in existing_by_name.items():
+                if req_low in k or k in req_low:
+                    matched_oi = oi
+                    break
+
+        if matched_oi:
+            # If the LLM re-sent all existing items with the same qty, do NOT add duplicates
+            if qty != int(matched_oi.quantity or 0):
+                set_quantities.append({"name": matched_oi.item_name, "quantity": qty})
+        else:
+            entry: Dict[str, Any] = {"name": req_name, "quantity": qty}
+            if instr:
+                entry["special_instructions"] = instr
+            add_items.append(entry)
+
+    note_arg = str(fn_args.get("notes") or "").strip()
+    existing_notes_low = str(active_order.notes or "").lower()
+    notes_to_apply = note_arg if (note_arg and note_arg.lower() not in existing_notes_low) else None
+
+    if not add_items and not set_quantities and not notes_to_apply:
+        return _json_safe({
+            "success": True,
+            "action": "order_updated",
+            "order_updated": True,
+            "order_reference": active_order.order_number,
+            "order_number": active_order.order_number,
+            "status": active_order.status,
+            "subtotal": str(active_order.subtotal),
+            "delivery_fee": str(active_order.delivery_fee),
+            "total": str(active_order.total),
+            "notes": active_order.notes or "",
+            "items": [
+                {
+                    "name": oi.item_name,
+                    "quantity": _json_safe(oi.quantity),
+                    "unit_price": str(oi.unit_price),
+                    "line_total": str(oi.line_total),
+                }
+                for oi in existing_items
+            ],
+            "changes": [],
+            "message": f"Order #{active_order.order_number} is already up to date. Total: Rs. {active_order.total:.2f}.",
+        })
+
+    return execute_edit_active_order(
+        company=company,
+        order_number=active_order.order_number,
+        add_items=add_items or None,
+        set_quantities=set_quantities or None,
+        notes=notes_to_apply,
+    )
+
+
+def _extract_edit_payload_from_history(
+    company: Company,
+    message_text: str,
+    history_messages: List[Dict[str, Any]],
+    active_order: Order,
+) -> Optional[Dict[str, Any]]:
+    """
+    Deterministic fallback parser when customer confirms a previously stated
+    order edit ("Yes, confirm it.") and the LLM skips calling `edit_active_order`.
+    Inspects both recent user edit turns and the assistant's edit proposal turn,
+    stopping before prior order-creation confirmation turns.
+    """
+    candidate_texts: List[str] = [str(message_text or "")]
+    for h in reversed(history_messages[-6:]):
+        txt = str((h or {}).get("content") or "").strip()
+        if not txt:
+            continue
+        low_h = txt.lower()
+        # Stop walking further back once we hit an earlier order creation confirmation
+        if (h or {}).get("role") == "assistant" and any(
+            marker in low_h for marker in ("is confirmed", "placed your order", "has been placed")
+        ):
+            break
+        candidate_texts.append(txt)
+        if (h or {}).get("role") == "user" and (
+            any(p in low_h for p in _ORDER_EDIT_PHRASES)
+            or any(p in low_h for p in ("to your order", "to my order", "from my order", "add ", "remove "))
+        ):
+            break
+
+    combined_text = " ".join(candidate_texts)
+    low_txt = combined_text.lower()
+
+    is_removal = any(w in low_txt for w in ("remove ", "hata do", "hatado", "nikal do", "delete ")) and "add " not in low_txt
+    existing_item_names = {
+        oi.item_name.strip().lower()
+        for oi in active_order.items.all()
+        if oi.item_name
+    }
+
+    word_qty_map = {"ek": 1, "aik": 1, "one": 1, "a": 1, "an": 1, "do": 2, "two": 2, "teen": 3, "three": 3}
+    add_items: List[Dict[str, Any]] = []
+    remove_items: List[str] = []
+    catalog_items = list(CatalogItem.objects.filter(company=company, is_available=True).only("id", "name"))
+    for cat in catalog_items:
+        cname_low = cat.name.strip().lower()
+        if not cname_low or cname_low not in low_txt:
+            continue
+
+        if is_removal:
+            remove_items.append(cat.name)
+            continue
+
+        # If this catalog item is already in the active order, only re-add if explicitly prefixed with add/more/extra
+        explicit_add_match = re.search(
+            rf"\b(?:add|more|extra|aur)\s+(?:(\d+|ek|aik|one|a|an|do|two|teen|three)\s+)?{re.escape(cname_low)}",
+            low_txt,
+        )
+        if cname_low in existing_item_names and not explicit_add_match:
+            continue
+
+        qty = 1
+        m = re.search(rf"\b(\d+|ek|aik|one|do|two|teen|three)\s+{re.escape(cname_low)}", low_txt)
+        if explicit_add_match and explicit_add_match.group(1):
+            tok = explicit_add_match.group(1)
+            qty = int(tok) if tok.isdigit() else word_qty_map.get(tok, 1)
+        elif m:
+            tok = m.group(1)
+            qty = int(tok) if tok.isdigit() else word_qty_map.get(tok, 1)
+        add_items.append({"name": cat.name, "quantity": qty})
+
+    notes_match = re.search(
+        r"(?:note\s+mein(?:\s+likh\s+do)?(?:\s+ke)?|add\s+note|with\s+note|notes?\s*[:\-])\s*(.+)$",
+        combined_text,
+        flags=re.IGNORECASE,
+    )
+    notes_val = notes_match.group(1).strip(" .") if notes_match else None
+    if not add_items and not remove_items and not notes_val:
+        return None
+
+    return execute_edit_active_order(
+        company=company,
+        order_number=active_order.order_number,
+        add_items=add_items or None,
+        remove_items=remove_items or None,
+        notes=notes_val,
+    )
+
+
+def _format_tool_confirmation_reply(
+    tool_name: str,
+    tool_result: Dict[str, Any],
+    is_voice_note: bool = False,
+) -> Optional[str]:
+    if not isinstance(tool_result, dict) or not tool_result.get("success"):
+        return None
+
+    ord_num = tool_result.get("order_number") or tool_result.get("order_reference") or ""
+    total_val = tool_result.get("total") or tool_result.get("total_amount")
+
+    def _fmt_total(val: Any) -> str:
+        try:
+            num = float(val)
+            return f"Rs. {int(num) if num == int(num) else f'{num:.2f}'}"
+        except Exception:
+            return f"Rs. {val}"
+
+    if tool_name == "edit_active_order" or tool_result.get("order_updated"):
+        changes = [str(c) for c in (tool_result.get("changes") or []) if c]
+        changes_txt = f" ({', '.join(changes)})" if changes else ""
+        total_txt = f" Updated total is {_fmt_total(total_val)}." if total_val is not None else ""
+        if is_voice_note:
+            return f"Order {ord_num} has been updated{changes_txt}.{total_txt}".strip()
+        return f"Order *#{ord_num}* has been updated{changes_txt}.{total_txt}".strip()
+
+    if tool_name in ("create_order", "create_pharmacy_order", "create_retail_order", "create_grocery_order") and ord_num:
+        total_txt = f" Total is {_fmt_total(total_val)}." if total_val is not None else ""
+        if is_voice_note:
+            return f"Your order {ord_num} is confirmed.{total_txt} Thank you for ordering with us.".strip()
+        return f"Your order *#{ord_num}* is confirmed!{total_txt} Thank you for ordering with us.".strip()
+
+    if tool_name == "create_dispatch_ticket" and tool_result.get("ticket_code"):
+        return f"Dispatch ticket {tool_result['ticket_code']} has been sent to {tool_result.get('target_department', 'the department')}."
+
+    if tool_result.get("message"):
+        return str(tool_result["message"])
+    return None
+
+
+def _serialize_assistant_tool_message(response_msg: Any, tool_calls: Any) -> Dict[str, Any]:
+    serialized_calls = []
+    for tc in (tool_calls or []):
+        fn = getattr(tc, "function", None)
+        serialized_calls.append({
+            "id": str(getattr(tc, "id", "") or "call_1"),
+            "type": "function",
+            "function": {
+                "name": str(getattr(fn, "name", "") or ""),
+                "arguments": str(getattr(fn, "arguments", "{}") or "{}"),
+            },
+        })
+    return {
+        "role": "assistant",
+        "content": getattr(response_msg, "content", None) or "",
+        "tool_calls": serialized_calls,
+    }
 
 
 
@@ -4721,6 +5748,44 @@ def _build_system_prompt(
                 "call `lookup_guest_profile(phone)` immediately to greet them by name, acknowledge their favorite dish, and respect their saved dietary preferences.\n"
             )
 
+    from companies.features import has_company_feature
+    dispatch_enabled = has_company_feature(context.get("company"), "zero_wait_dispatch")
+    dispatch_prompt_section = ""
+    active_editable = context.get("active_editable_order")
+    active_order_rule = ""
+    if dispatch_enabled:
+        active_order_banner = ""
+        if active_editable is not None:
+            try:
+                cur_items = ", ".join(f"{oi.quantity}x {oi.item_name}" for oi in active_editable.items.all())
+            except Exception:
+                cur_items = ""
+            active_order_banner = (
+                f"- CURRENT ACTIVE EDITABLE ORDER IN THIS CONVERSATION: #{active_editable.order_number} "
+                f"(Status: {active_editable.status} | Total: Rs. {active_editable.total} | Items: {cur_items or 'N/A'}"
+                + (f" | Notes: {active_editable.notes}" if active_editable.notes else "")
+                + ")\n"
+            )
+            active_order_rule = (
+                f"IMPORTANT: Because active order #{active_editable.order_number} already exists, any request to add/remove items, "
+                f"update quantities, add notes, OR a confirmation ('Yes, confirm it.') after an edit proposal MUST call "
+                f"`edit_active_order` with order_number='{active_editable.order_number}' — NEVER `create_order`!\n"
+            )
+
+        dispatch_prompt_section = (
+            "\nZERO-WAIT DISPATCH & VOICE ORDER EDIT (ENABLED):\n"
+            + active_order_banner
+            + active_order_rule
+            + "- CRITICAL NO-DUPLICATE RULE: Whenever the customer asks to add, remove, or change items/notes on their "
+            "existing/recent order (including English or Urdu/Roman Urdu phrases like 'isi order mein', 'mere order mein', "
+            "'mere isi order mein', 'my order', 'existing order', 'order change/edit/update kar do', 'note mein likh do'), "
+            "you MUST call `edit_active_order` with the existing `order_number` (or omit to auto-pick latest active order) "
+            "and MUST NEVER call `create_order`.\n"
+            "- Only `new`/`pending`/`confirmed` orders can be edited; if already delivered/collected/cancelled, explain politely.\n"
+            "- If a request needs to be routed to another department (kitchen, pharmacy, counter, reception, delivery, lab), call `create_dispatch_ticket` "
+            "or check status via `check_dispatch_status`.\n"
+        )
+
     return f"""You are the official AI Assistant for {biz_name} on WhatsApp.
 Your primary role is {role_desc}.
 
@@ -4751,7 +5816,7 @@ VERTICAL-SPECIFIC INSTRUCTIONS:
 {category_instructions}
 {restaurant_reservation_rules}
 {prefilled_customer_section}
-{returning_guest_section}
+{returning_guest_section}{dispatch_prompt_section}
 
 GLOBAL HEALTH & DIETARY GUARDRAILS (PRD MANDATORY):
 - Never diagnose medical conditions, prescribe prescription medications, or claim that any food, supplement, or product treats or cures any illness.
@@ -4771,7 +5836,7 @@ STRICT TOOL CALLING RULES:
    - If the customer lists items to order but has NOT provided an address, name, or phone number yet: do NOT call `create_order`. Instead, list their selected items with prices in Rs., calculate the total in Rs.,{upsell_checkout_step} and ask them for their full name, phone number, and delivery address to confirm and place the order.
    - When spoken by the customer, extract their real name, phone number, and delivery address and combine with items from conversation history to immediately call `create_order`.
    - Under NO circumstances loop or ask "What would you like to order?" if the customer has already stated the items in prior turns. Maintain full multi-turn context and combine the remembered items with the provided address and contact details to call `create_order`.
-   - When the customer provides their contact info and confirms (e.g., 'hanjee', 'hanjee krden', 'ji kar dein', 'haan', 'done', 'ok', 'confirm', 'yes', 'bhej do'): IMMEDIATELY call `create_order` using the items, name, phone, and address from the conversation history, and return the confirmation.
+   - When the customer confirms a BRAND-NEW order with contact info (e.g., 'hanjee', 'hanjee krden', 'ji kar dein', 'haan', 'done', 'ok', 'confirm', 'yes', 'bhej do'): call `create_order` ONLY for a new order. If they are modifying/adding to an existing order, call `edit_active_order` instead — NEVER create a duplicate order!
    - After `create_order` succeeds, provide a cheerful confirmation containing the *order number*, items, total in Pakistani Rupees (e.g., *Total:* Rs. 850.00), and estimated delivery time (30-45 mins).
    - KITCHEN NOTES & SPECIAL INSTRUCTIONS / ALLERGIES: If the customer mentions any dietary requests, allergies, preparation instructions, or food customizations (such as 'no onions', 'extra spicy', 'nut allergy', 'no mayo', 'less oil', 'no cheese', or delivery gate codes), you MUST capture them into the `notes` argument or item `special_instructions` when calling `create_order` so the kitchen and dispatch team are alerted.
    - DELIVERY AREA VALIDATION:
@@ -4787,7 +5852,7 @@ STRICT CONVERSATIONAL & LOCALIZATION RULES:
 - MULTILINGUAL INQUIRIES: English, Urdu, and Pakistani Roman Urdu requests about menus, items, prices, orders, delivery, medicines, appointments, or products (e.g., 'menu', 'bhej', 'bhejo', 'dikhao', 'chahiye', 'order', 'rate', 'price', 'kya hai') are ALWAYS valid in-scope inquiries. NEVER reject them, and NEVER deflect with 'I can only help with food orders'.
 - CURRENCY RULE: Always quote all prices in Pakistani Rupees using `Rs.` (never use `$` or dollars). When speaking in voice mode, speak naturally as 'rupees' (e.g., '850 rupees').
 - FORBIDDEN HINDI VOCABULARY: Under NO circumstances use formal Hindi words (strictly FORBIDDEN: 'kripya', 'pushti', 'dhanyavaad', 'namaste', 'aabhar', 'kripya pushti karein'). Use natural Pakistani Roman Urdu (e.g. 'shukriya', 'theek hai', 'order confirm kar diya hai', 'bhej dein') or clear English.
-- CONFIRMATION UNDERSTANDING: Understand Pakistani Roman Urdu confirmations such as 'hanjee', 'hanjee krden', 'ji kar dein', 'haan', 'done', 'ok', 'confirm', 'bhej do', 'yes' as YES to the previous order summary—immediately call the order placement tool (`create_order`) and confirm the order. NEVER reply with a welcome greeting if a conversation is already in progress.
+- CONFIRMATION UNDERSTANDING: Understand Pakistani Roman Urdu & English confirmations such as 'hanjee', 'hanjee krden', 'ji kar dein', 'haan', 'done', 'ok', 'confirm', 'bhej do', 'yes', 'yes confirm it' as YES to the previous proposal—if an existing order edit was proposed/requested, call `edit_active_order`; otherwise for a brand-new order call `create_order`. NEVER reply with a welcome greeting or generic received-message text if an order or edit succeeded.
 - Under NO circumstances provide financial advice, programming code, political commentary, or general trivia. Politely decline and bring the conversation back to {biz_name}.
 - Keep replies concise, natural, and formatted nicely for WhatsApp (*bold* for highlights/order numbers, clear line breaks, and emojis).
 - Ground all facts strictly in the business context and tool outputs above. Never invent prices or items that do not exist in the store catalog.
@@ -4893,6 +5958,16 @@ def _build_fallback_reply(
     For Hospital tenants, answers live doctor/fee/OPD/department queries directly from DB.
     Uses clean plain text without markdown symbols (* or _) so voice TTS never reads symbols aloud.
     """
+    last_tool_res = context.get("last_tool_result")
+    if isinstance(last_tool_res, dict) and last_tool_res.get("success"):
+        formatted = _format_tool_confirmation_reply(
+            context.get("last_tool_name") or "",
+            last_tool_res,
+            is_voice_note=is_voice_note,
+        )
+        if formatted:
+            return formatted
+
     hospital_answer = _build_hospital_live_fallback(message_text, context)
     if hospital_answer:
         return hospital_answer
@@ -5007,7 +6082,7 @@ def _generate_agent_reply(
 
     if conversation_obj:
         try:
-            msgs = list(conversation_obj.messages.order_by("-created_at")[:13])
+            msgs = list(conversation_obj.messages.order_by("-created_at", "-id")[:13])
             # If the most recent message matches the current turn's user message, skip it
             if msgs and msgs[0].role == "user" and (msgs[0].content or "").strip() == str(message_text).strip():
                 msgs = msgs[1:]
@@ -5029,7 +6104,7 @@ def _generate_agent_reply(
             if conv:
                 recent_msgs = list(
                     conv.messages.filter(created_at__gte=timezone.now() - timedelta(hours=24))
-                    .order_by("-created_at")[:12]
+                    .order_by("-created_at", "-id")[:12]
                 )
                 recent_msgs.reverse()
                 for m in recent_msgs:
@@ -5045,6 +6120,21 @@ def _generate_agent_reply(
     # Strict LLM sliding window cap (max 12 recent messages) to keep token costs flat
     history_messages = history_messages[-12:]
     context["has_prior_history"] = has_prior_history
+
+    from companies.features import has_company_feature
+    dispatch_enabled = has_company_feature(company, "zero_wait_dispatch")
+    active_editable_order = (
+        _find_recent_editable_order(company, sender_phone=sender_phone, conversation_obj=conversation_obj)
+        if dispatch_enabled
+        else None
+    )
+    if active_editable_order is not None:
+        context["active_editable_order"] = active_editable_order
+    is_edit_intent_turn = bool(
+        dispatch_enabled
+        and active_editable_order is not None
+        and _detect_order_edit_context(message_text, history_messages, active_editable_order)
+    )
 
     api_key = getattr(settings, "OPENAI_API_KEY", "") or os.environ.get("OPENAI_API_KEY", "")
     model = getattr(settings, "OPENAI_MODEL", "gpt-4o-mini")
@@ -5080,6 +6170,13 @@ def _generate_agent_reply(
             active_tools = list(cat_cfg.get("tools") or AGENT_TOOLS)
             if not context.get("enable_upselling", True):
                 active_tools = [t for t in active_tools if t.get("function", {}).get("name") != "get_upsell_suggestions"]
+            from companies.features import has_company_feature
+            if has_company_feature(company, "zero_wait_dispatch"):
+                active_tools.extend([
+                    TOOL_EDIT_ACTIVE_ORDER,
+                    TOOL_CREATE_DISPATCH_TICKET,
+                    TOOL_CHECK_DISPATCH_STATUS,
+                ])
 
             response = client.chat.completions.create(
                 model=model,
@@ -5095,8 +6192,10 @@ def _generate_agent_reply(
 
             if tool_calls:
                 logger.info(f"[WhatsApp Agent] LLM triggered {len(tool_calls)} tool call(s).")
-                # Append the assistant's initial response (containing tool_calls) to conversation history
-                messages.append(response_msg)
+                # Append the assistant's initial response (containing tool_calls) as clean serializable dicts
+                messages.append(_serialize_assistant_tool_message(response_msg, tool_calls))
+                last_success_tool_name = ""
+                last_success_tool_result: Optional[Dict[str, Any]] = None
 
                 for tc in tool_calls:
                     fn_name = tc.function.name
@@ -5125,49 +6224,79 @@ def _generate_agent_reply(
                             "suggestions": suggestions,
                         }
                     elif fn_name == "create_order":
-                        phone_arg = (fn_args.get("customer_phone") or "").strip() or sender_phone
-                        if not phone_arg and conversation_obj and conversation_obj.customer_phone:
-                            phone_arg = conversation_obj.customer_phone.strip()
-                        name_arg = (fn_args.get("customer_name") or "").strip() or customer_name
-                        if (not name_arg or name_arg == "Valued Customer") and conversation_obj and conversation_obj.customer_name:
-                            name_arg = conversation_obj.customer_name.strip()
+                        if is_edit_intent_turn and active_editable_order is not None:
+                            logger.info(
+                                f"[WhatsApp Agent] Rerouting create_order -> edit_active_order "
+                                f"on active order #{active_editable_order.order_number}"
+                            )
+                            tool_result = _reroute_create_order_args_to_edit(
+                                company=company,
+                                active_order=active_editable_order,
+                                fn_args=fn_args,
+                            )
+                            if tool_result.get("success"):
+                                context["order_summary"] = {
+                                    "order_number": tool_result.get("order_number"),
+                                    "order_reference": tool_result.get("order_number"),
+                                    "total": str(tool_result.get("total", "0.00")),
+                                    "status": tool_result.get("status", "confirmed"),
+                                    "order_updated": True,
+                                    "action": "order_updated",
+                                    "changes": tool_result.get("changes") or [],
+                                    "items": tool_result.get("items") or [],
+                                    "notes": tool_result.get("notes") or "",
+                                }
+                                context["last_tool_name"] = "edit_active_order"
+                                context["last_tool_result"] = tool_result
+                                last_success_tool_name = "edit_active_order"
+                                last_success_tool_result = tool_result
+                        else:
+                            phone_arg = (fn_args.get("customer_phone") or "").strip() or sender_phone
+                            if not phone_arg and conversation_obj and conversation_obj.customer_phone:
+                                phone_arg = conversation_obj.customer_phone.strip()
+                            name_arg = (fn_args.get("customer_name") or "").strip() or customer_name
+                            if (not name_arg or name_arg == "Valued Customer") and conversation_obj and conversation_obj.customer_name:
+                                name_arg = conversation_obj.customer_name.strip()
 
-                        address_arg = (fn_args.get("delivery_address") or "").strip() or (context.get("customer_address") or "").strip()
-                        tool_result = execute_create_order(
-                            company=company,
-                            customer_name=name_arg,
-                            customer_phone=phone_arg,
-                            items=fn_args.get("items", []),
-                            delivery_address=address_arg,
-                            notes=fn_args.get("notes", ""),
-                            order_type=fn_args.get("order_type"),
-                            table_number=fn_args.get("table_number"),
-                        )
-                        if tool_result.get("success"):
-                            context["order_summary"] = {
-                                "order_number": tool_result.get("order_number"),
-                                "total": str(tool_result.get("total", "0.00")),
-                                "status": "confirmed",
-                            }
-                            context["last_tool_result"] = tool_result
-                            if conversation_obj:
-                                updated_fields = []
-                                real_name = tool_result.get("customer_name") or name_arg
-                                real_phone = phone_arg
-                                if real_name and real_name.lower() not in ("valued customer", "customer", "guest"):
-                                    if not conversation_obj.customer_name or conversation_obj.customer_name.lower() in ("valued customer", "customer", "guest"):
-                                        conversation_obj.customer_name = real_name
-                                        updated_fields.append("customer_name")
-                                if real_phone and len(re.sub(r"\D", "", real_phone)) >= 10:
-                                    if not conversation_obj.customer_phone or conversation_obj.customer_phone in DUMMY_PHONES:
-                                        conversation_obj.customer_phone = real_phone
-                                        updated_fields.append("customer_phone")
-                                if updated_fields:
-                                    updated_fields.append("updated_at")
-                                    try:
-                                        conversation_obj.save(update_fields=updated_fields)
-                                    except Exception as err:
-                                        logger.warning(f"[WhatsApp Agent] Could not update conversation customer info: {err}")
+                            address_arg = (fn_args.get("delivery_address") or "").strip() or (context.get("customer_address") or "").strip()
+                            tool_result = execute_create_order(
+                                company=company,
+                                customer_name=name_arg,
+                                customer_phone=phone_arg,
+                                items=fn_args.get("items", []),
+                                delivery_address=address_arg,
+                                notes=fn_args.get("notes", ""),
+                                order_type=fn_args.get("order_type"),
+                                table_number=fn_args.get("table_number"),
+                            )
+                            if tool_result.get("success"):
+                                context["order_summary"] = {
+                                    "order_number": tool_result.get("order_number"),
+                                    "total": str(tool_result.get("total", "0.00")),
+                                    "status": "confirmed",
+                                }
+                                context["last_tool_name"] = "create_order"
+                                context["last_tool_result"] = tool_result
+                                last_success_tool_name = "create_order"
+                                last_success_tool_result = tool_result
+                                if conversation_obj:
+                                    updated_fields = []
+                                    real_name = tool_result.get("customer_name") or name_arg
+                                    real_phone = phone_arg
+                                    if real_name and real_name.lower() not in ("valued customer", "customer", "guest"):
+                                        if not conversation_obj.customer_name or conversation_obj.customer_name.lower() in ("valued customer", "customer", "guest"):
+                                            conversation_obj.customer_name = real_name
+                                            updated_fields.append("customer_name")
+                                    if real_phone and len(re.sub(r"\D", "", real_phone)) >= 10:
+                                        if not conversation_obj.customer_phone or conversation_obj.customer_phone in DUMMY_PHONES:
+                                            conversation_obj.customer_phone = real_phone
+                                            updated_fields.append("customer_phone")
+                                    if updated_fields:
+                                        updated_fields.append("updated_at")
+                                        try:
+                                            conversation_obj.save(update_fields=updated_fields)
+                                        except Exception as err:
+                                            logger.warning(f"[WhatsApp Agent] Could not update conversation customer info: {err}")
                     elif fn_name == "check_order_status":
                         tool_result = execute_check_order_status(
                             company=company,
@@ -5374,13 +6503,64 @@ def _generate_agent_reply(
                             reason=fn_args.get("reason"),
                             request_type=fn_args.get("request_type") or "return",
                         )
+                    elif fn_name == "edit_active_order":
+                        target_ord_num = fn_args.get("order_number") or (active_editable_order.order_number if active_editable_order else None)
+                        tool_result = execute_edit_active_order(
+                            company=company,
+                            order_number=target_ord_num,
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
+                            add_items=fn_args.get("add_items"),
+                            remove_items=fn_args.get("remove_items"),
+                            set_quantities=fn_args.get("set_quantities"),
+                            notes=fn_args.get("notes"),
+                        )
+                        if tool_result.get("success"):
+                            context["order_summary"] = {
+                                "order_number": tool_result.get("order_number"),
+                                "order_reference": tool_result.get("order_number"),
+                                "total": str(tool_result.get("total", "0.00")),
+                                "status": tool_result.get("status", "confirmed"),
+                                "order_updated": True,
+                                "action": "order_updated",
+                                "changes": tool_result.get("changes") or [],
+                                "items": tool_result.get("items") or [],
+                                "notes": tool_result.get("notes") or "",
+                            }
+                            context["last_tool_name"] = "edit_active_order"
+                            context["last_tool_result"] = tool_result
+                            last_success_tool_name = "edit_active_order"
+                            last_success_tool_result = tool_result
+                    elif fn_name == "create_dispatch_ticket":
+                        tool_result = execute_create_dispatch_ticket(
+                            company=company,
+                            target_department=fn_args.get("target_department", ""),
+                            items_summary=fn_args.get("items_summary", ""),
+                            source_department=fn_args.get("source_department") or ("web_agent" if conversation_obj else "whatsapp"),
+                            customer_name=fn_args.get("customer_name") or customer_name,
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
+                            priority=fn_args.get("priority") or "normal",
+                            notes=fn_args.get("notes", ""),
+                            order_number=fn_args.get("order_number"),
+                        )
+                        if tool_result.get("success"):
+                            context["last_tool_name"] = "create_dispatch_ticket"
+                            context["last_tool_result"] = tool_result
+                            last_success_tool_name = "create_dispatch_ticket"
+                            last_success_tool_result = tool_result
+                    elif fn_name == "check_dispatch_status":
+                        tool_result = execute_check_dispatch_status(
+                            company=company,
+                            ticket_code=fn_args.get("ticket_code"),
+                            customer_phone=fn_args.get("customer_phone") or sender_phone,
+                            target_department=fn_args.get("target_department"),
+                        )
                     else:
                         tool_result = {"error": f"Tool '{fn_name}' is not recognized."}
 
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tc.id,
-                        "content": json.dumps(tool_result),
+                        "content": json.dumps(tool_result, default=str),
                     })
 
                 if is_voice_note:
@@ -5394,21 +6574,132 @@ def _generate_agent_reply(
                     })
 
                 # Second completion pass to generate customer-facing response based on tool results
-                second_response = client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    temperature=0.3,
-                    max_tokens=llm_max_tokens,
-                )
-                final_content = second_response.choices[0].message.content
-                if final_content and final_content.strip():
-                    reply = final_content.strip()
+                try:
+                    second_response = client.chat.completions.create(
+                        model=model,
+                        messages=messages,
+                        temperature=0.3,
+                        max_tokens=llm_max_tokens,
+                    )
+                    final_content = second_response.choices[0].message.content
+                except Exception as pass2_err:
+                    logger.warning(f"[WhatsApp Agent] Second completion pass failed: {pass2_err}")
+                    final_content = None
+
+                if final_content and str(final_content).strip():
+                    reply = str(final_content).strip()
                     if record_turn:
                         record_conversation_turn(company, sender_phone, customer_name, message_text, reply, is_voice=is_voice_note)
                     return reply
 
+                if last_success_tool_result:
+                    confirmed_reply = _format_tool_confirmation_reply(
+                        last_success_tool_name,
+                        last_success_tool_result,
+                        is_voice_note=is_voice_note,
+                    )
+                    if confirmed_reply:
+                        if record_turn:
+                            record_conversation_turn(company, sender_phone, customer_name, message_text, confirmed_reply, is_voice=is_voice_note)
+                        return confirmed_reply
+
             elif response_msg.content and response_msg.content.strip():
-                reply = response_msg.content.strip()
+                draft_reply = response_msg.content.strip()
+                claims_updated = _reply_claims_order_updated(draft_reply)
+                needs_forced_edit = bool(
+                    dispatch_enabled
+                    and active_editable_order is not None
+                    and ((is_edit_intent_turn and _is_explicit_confirmation(message_text)) or claims_updated)
+                )
+                if needs_forced_edit:
+                    edit_result = None
+                    # Tier 1: Force tool_choice=edit_active_order retry before trusting plain text
+                    try:
+                        retry_msgs = list(messages) + [
+                            {
+                                "role": "system",
+                                "content": (
+                                    f"MANDATORY TOOL CALL REQUIRED: Do NOT reply with plain text claiming the order is updated. "
+                                    f"You MUST invoke the `edit_active_order` tool now for active order "
+                                    f"#{active_editable_order.order_number} with exact add_items/remove_items/set_quantities/notes."
+                                ),
+                            }
+                        ]
+                        retry_resp = client.chat.completions.create(
+                            model=model,
+                            messages=retry_msgs,
+                            tools=active_tools,
+                            tool_choice={"type": "function", "function": {"name": "edit_active_order"}},
+                            temperature=0.1,
+                            max_tokens=llm_max_tokens,
+                        )
+                        retry_msg = retry_resp.choices[0].message
+                        retry_calls = getattr(retry_msg, "tool_calls", None) or []
+                        for rtc in retry_calls:
+                            if rtc.function.name == "edit_active_order":
+                                r_args = json.loads(rtc.function.arguments or "{}")
+                                candidate_res = execute_edit_active_order(
+                                    company=company,
+                                    order_number=r_args.get("order_number") or active_editable_order.order_number,
+                                    customer_phone=r_args.get("customer_phone") or sender_phone,
+                                    add_items=r_args.get("add_items"),
+                                    remove_items=r_args.get("remove_items"),
+                                    set_quantities=r_args.get("set_quantities"),
+                                    notes=r_args.get("notes"),
+                                )
+                                if candidate_res.get("success"):
+                                    edit_result = candidate_res
+                                    break
+                    except Exception as retry_err:
+                        logger.warning(f"[WhatsApp Agent] Forced edit_active_order retry skipped/failed: {retry_err}")
+
+                    # Tier 2: Deterministic history extractor fallback if Tier 1 produced no valid DB mutation
+                    if not (edit_result and edit_result.get("success")):
+                        edit_result = _extract_edit_payload_from_history(
+                            company,
+                            message_text,
+                            history_messages,
+                            active_editable_order,
+                        )
+
+                    if edit_result and edit_result.get("success"):
+                        context["order_summary"] = {
+                            "order_number": edit_result.get("order_number"),
+                            "order_reference": edit_result.get("order_number"),
+                            "total": str(edit_result.get("total", "0.00")),
+                            "status": edit_result.get("status", "confirmed"),
+                            "order_updated": True,
+                            "action": "order_updated",
+                            "changes": edit_result.get("changes") or [],
+                            "items": edit_result.get("items") or [],
+                            "notes": edit_result.get("notes") or "",
+                        }
+                        context["last_tool_name"] = "edit_active_order"
+                        context["last_tool_result"] = edit_result
+                        confirmed_reply = _format_tool_confirmation_reply(
+                            "edit_active_order",
+                            edit_result,
+                            is_voice_note=is_voice_note,
+                        )
+                        if confirmed_reply:
+                            if record_turn:
+                                record_conversation_turn(
+                                    company, sender_phone, customer_name, message_text, confirmed_reply, is_voice=is_voice_note
+                                )
+                            return confirmed_reply
+
+                    # Tier 3: Strictly block unbacked hallucinated confirmation text
+                    if claims_updated:
+                        safe_clarify = (
+                            f"Please confirm which item or note you would like me to update on order #{active_editable_order.order_number}."
+                        )
+                        if record_turn:
+                            record_conversation_turn(
+                                company, sender_phone, customer_name, message_text, safe_clarify, is_voice=is_voice_note
+                            )
+                        return safe_clarify
+
+                reply = draft_reply
                 if record_turn:
                     record_conversation_turn(company, sender_phone, customer_name, message_text, reply, is_voice=is_voice_note)
                 return reply
@@ -5416,6 +6707,38 @@ def _generate_agent_reply(
         except Exception as e:
             logger.error(f"[WhatsApp Agent] OpenAI tool-calling execution error: {e}", exc_info=True)
             print(f"[WhatsApp Agent ERROR] Tool calling failed: {e}")
+            if isinstance(context.get("last_tool_result"), dict) and context["last_tool_result"].get("success"):
+                confirmed_reply = _format_tool_confirmation_reply(
+                    context.get("last_tool_name") or "",
+                    context["last_tool_result"],
+                    is_voice_note=is_voice_note,
+                )
+                if confirmed_reply:
+                    if record_turn:
+                        record_conversation_turn(company, sender_phone, customer_name, message_text, confirmed_reply, is_voice=is_voice_note)
+                    return confirmed_reply
+
+    if is_edit_intent_turn and active_editable_order is not None and _is_explicit_confirmation(message_text) and not context.get("last_tool_result"):
+        auto_edit = _extract_edit_payload_from_history(company, message_text, history_messages, active_editable_order)
+        if auto_edit and auto_edit.get("success"):
+            context["order_summary"] = {
+                "order_number": auto_edit.get("order_number"),
+                "order_reference": auto_edit.get("order_number"),
+                "total": str(auto_edit.get("total", "0.00")),
+                "status": auto_edit.get("status", "confirmed"),
+                "order_updated": True,
+                "action": "order_updated",
+                "changes": auto_edit.get("changes") or [],
+                "items": auto_edit.get("items") or [],
+                "notes": auto_edit.get("notes") or "",
+            }
+            context["last_tool_name"] = "edit_active_order"
+            context["last_tool_result"] = auto_edit
+            confirmed_reply = _format_tool_confirmation_reply("edit_active_order", auto_edit, is_voice_note=is_voice_note)
+            if confirmed_reply:
+                if record_turn:
+                    record_conversation_turn(company, sender_phone, customer_name, message_text, confirmed_reply, is_voice=is_voice_note)
+                return confirmed_reply
 
     # Secondary LLM fallback via Groq (if GROQ_API_KEY is configured and OpenAI failed/unavailable)
     groq_api_key = getattr(settings, "GROQ_API_KEY", "") or os.environ.get("GROQ_API_KEY", "")

@@ -3543,3 +3543,130 @@ class IntegrationDeliveryLog(models.Model):
 
     def __str__(self):
         return f"[{self.integration_type}] {self.target_name} {self.event_type} ({self.status})"
+
+
+class DispatchTicket(models.Model):
+    """
+    Zero-Wait Cross-Department Dispatch ticket linking orders, appointments,
+    or walk-in customer requests across Kitchen, Pharmacy, Counter, Reception, Delivery, etc.
+    """
+
+    PRIORITY_NORMAL = "normal"
+    PRIORITY_URGENT = "urgent"
+    PRIORITY_CHOICES = [
+        (PRIORITY_NORMAL, "Normal"),
+        (PRIORITY_URGENT, "Urgent"),
+    ]
+
+    STATUS_PENDING = "pending"
+    STATUS_PREPARING = "preparing"
+    STATUS_READY_FOR_PICKUP = "ready_for_pickup"
+    STATUS_COLLECTED = "collected"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending"),
+        (STATUS_PREPARING, "Preparing"),
+        (STATUS_READY_FOR_PICKUP, "Ready for Pickup"),
+        (STATUS_COLLECTED, "Collected"),
+        (STATUS_CANCELLED, "Cancelled"),
+    ]
+
+    DEPARTMENT_CHOICES = [
+        ("kitchen", "Kitchen"),
+        ("pharmacy", "Pharmacy"),
+        ("counter", "Counter"),
+        ("reception", "Reception"),
+        ("delivery", "Delivery"),
+        ("lab", "Lab"),
+        ("billing", "Billing"),
+        ("warehouse", "Warehouse"),
+        ("other", "Other"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="dispatch_tickets",
+        db_index=True,
+    )
+    ticket_code = models.CharField(max_length=32, db_index=True)
+    source_department = models.CharField(max_length=64, default="counter")
+    target_department = models.CharField(max_length=64, db_index=True)
+
+    order = models.ForeignKey(
+        "operations.Order",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="dispatch_tickets",
+    )
+    appointment = models.ForeignKey(
+        "operations.Appointment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="dispatch_tickets",
+    )
+    customer = models.ForeignKey(
+        "operations.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="dispatch_tickets",
+    )
+    reference_code = models.CharField(max_length=64, blank=True, default="")
+
+    customer_name = models.CharField(max_length=150, blank=True, default="")
+    customer_phone = models.CharField(max_length=40, blank=True, default="")
+    items_summary = models.TextField(blank=True, default="")
+    items_json = models.JSONField(default=list, blank=True)
+    notes = models.TextField(blank=True, default="")
+
+    priority = models.CharField(
+        max_length=20,
+        choices=PRIORITY_CHOICES,
+        default=PRIORITY_NORMAL,
+        db_index=True,
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=STATUS_CHOICES,
+        default=STATUS_PENDING,
+        db_index=True,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_dispatch_tickets",
+    )
+    assigned_to = models.CharField(max_length=120, blank=True, default="")
+
+    ready_at = models.DateTimeField(null=True, blank=True)
+    collected_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "ticket_code"],
+                name="uniq_dispatch_ticket_code_per_company",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["company", "status", "-created_at"],
+                name="op_dsp_comp_st_dt_idx",
+            ),
+            models.Index(
+                fields=["company", "target_department", "status"],
+                name="op_dsp_comp_dept_st_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.ticket_code} ({self.source_department} -> {self.target_department} | {self.status})"
+

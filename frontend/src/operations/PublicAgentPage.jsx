@@ -86,6 +86,9 @@ export default function PublicAgentPage() {
   const [voiceState, setVoiceState] = useState("idle");
   const [interimTranscript, setInterimTranscript] = useState("");
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [lastReplyAudio, setLastReplyAudio] = useState(null);
 
   // Audio & Speech refs
   const recognitionRef = useRef(null);
@@ -225,12 +228,16 @@ export default function PublicAgentPage() {
   };
 
   // Play audio response (TTS audio_url or browser SpeechSynthesis fallback)
-  const playVoiceResponse = (audioUrl, text) => {
+  const playVoiceResponse = (audioUrl, text, speedOverride = null) => {
     stopAllAudio();
+    setAutoplayBlocked(false);
+    setLastReplyAudio({ audioUrl: audioUrl || null, text: text || "" });
     setVoiceState("speaking");
+    const activeRate = speedOverride || playbackSpeed;
 
     if (audioUrl) {
       const audio = new Audio(audioUrl);
+      audio.playbackRate = activeRate;
       currentAudioRef.current = audio;
       audio.onended = () => {
         setVoiceState("idle");
@@ -238,13 +245,18 @@ export default function PublicAgentPage() {
       };
       audio.onerror = () => {
         // Fallback to browser SpeechSynthesis if audio element fails
-        fallbackSpeak(text);
+        fallbackSpeak(text, activeRate);
       };
-      audio.play().catch(() => {
-        fallbackSpeak(text);
+      audio.play().catch((err) => {
+        if (err && err.name === "NotAllowedError") {
+          setAutoplayBlocked(true);
+          setVoiceState("idle");
+          return;
+        }
+        fallbackSpeak(text, activeRate);
       });
     } else {
-      fallbackSpeak(text);
+      fallbackSpeak(text, activeRate);
     }
   };
 
@@ -268,7 +280,7 @@ export default function PublicAgentPage() {
       .trim();
   };
 
-  const fallbackSpeak = (text) => {
+  const fallbackSpeak = (text, speedOverride = null) => {
     const cleaned = cleanTextForSpeech(text);
     if (!canSynthesize || !cleaned) {
       setVoiceState("idle");
@@ -277,10 +289,21 @@ export default function PublicAgentPage() {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(cleaned);
     utterance.lang = "en-US";
-    utterance.rate = 0.95;
+    const activeRate = speedOverride || playbackSpeed;
+    utterance.rate = activeRate === 1.25 ? 1.2 : 0.95;
     utterance.onend = () => setVoiceState("idle");
-    utterance.onerror = () => setVoiceState("idle");
+    utterance.onerror = () => {
+      setVoiceState("idle");
+    };
     window.speechSynthesis.speak(utterance);
+  };
+
+  const togglePlaybackSpeed = () => {
+    const next = playbackSpeed === 1 ? 1.25 : 1;
+    setPlaybackSpeed(next);
+    if (currentAudioRef.current) {
+      currentAudioRef.current.playbackRate = next;
+    }
   };
 
   // Send spoken voice payload to backend
@@ -891,27 +914,43 @@ export default function PublicAgentPage() {
                 >
                   {m.content}
 
-                  {/* Replay voice button for assistant messages */}
+                  {/* Replay voice & speed controls for assistant messages */}
                   {m.role === "assistant" && (
-                    <div style={{ marginTop: "8px", display: "flex", gap: "8px" }}>
+                    <div style={{ marginTop: "8px", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                       <button
                         type="button"
                         onClick={() => playVoiceResponse(m.audio_url, m.content)}
                         style={{
                           background: "#ffffff",
-                          border: "1px solid #cbd5e1",
+                          border: "1px solid #f0abfc",
                           borderRadius: "12px",
                           padding: "4px 10px",
                           fontSize: "11px",
                           fontWeight: "600",
-                          color: "#475569",
+                          color: "#a21caf",
                           cursor: "pointer",
                           display: "inline-flex",
                           alignItems: "center",
                           gap: "4px",
                         }}
                       >
-                        <span>🔊</span> Replay Voice
+                        <span>🔊</span> Replay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={togglePlaybackSpeed}
+                        style={{
+                          background: playbackSpeed === 1.25 ? "#fae8ff" : "#ffffff",
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "12px",
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          fontWeight: "700",
+                          color: playbackSpeed === 1.25 ? "#a21caf" : "#475569",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {playbackSpeed}x
                       </button>
                     </div>
                   )}
@@ -982,14 +1021,32 @@ export default function PublicAgentPage() {
                       maxWidth: "88%",
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#166534", fontWeight: "700" }}>
-                      <span>✅</span> Order Confirmed
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        color: "#166534",
+                        fontWeight: "700",
+                      }}
+                    >
+                      <span>✅</span> {m.order_summary.order_updated ? "Order Updated" : "Order Confirmed"}
                     </div>
                     <div style={{ fontSize: "13px", color: "#1e293b", marginTop: "4px" }}>
-                      Order Ref: <strong>#{m.order_summary.order_number}</strong>
+                      Order Ref: <strong>#{m.order_summary.order_number || m.order_summary.order_reference}</strong>
                     </div>
-                    <div style={{ fontSize: "13px", color: "#1e293b" }}>
-                      Total Amount: <strong>{String(m.order_summary.total || "").startsWith("Rs.") ? m.order_summary.total : `Rs. ${m.order_summary.total}`}</strong>
+                    {Array.isArray(m.order_summary.changes) && m.order_summary.changes.length > 0 && (
+                      <div style={{ fontSize: "12px", color: "#475569", marginTop: "2px" }}>
+                        Changes: {m.order_summary.changes.join(", ")}
+                      </div>
+                    )}
+                    <div style={{ fontSize: "13px", color: "#1e293b", marginTop: "2px" }}>
+                      {m.order_summary.order_updated ? "Updated Total: " : "Total Amount: "}
+                      <strong>
+                        {String(m.order_summary.total || "").startsWith("Rs.")
+                          ? m.order_summary.total
+                          : `Rs. ${m.order_summary.total}`}
+                      </strong>
                     </div>
                   </div>
                 )}
@@ -1262,8 +1319,66 @@ export default function PublicAgentPage() {
                   <span className="wave-bar" />
                   <span className="wave-bar" />
                 </div>
-                <strong style={{ fontSize: "15px", color: "#0284c7" }}>Speaking response...</strong>
+                <strong style={{ fontSize: "15px", color: "#0284c7" }}>Speaking response ({playbackSpeed}x)...</strong>
                 <span style={{ fontSize: "11px", color: "#64748b" }}>Tap button above to pause or mute</span>
+              </div>
+            )}
+
+            {/* Quick Voice Playback Toolbar + Autoplay Fallback */}
+            {!aiPaused && !monthlyLimitReached && (lastReplyAudio || autoplayBlocked) && (
+              <div style={{ marginTop: "10px", display: "flex", justifyContent: "center", gap: "8px", flexWrap: "wrap" }}>
+                {autoplayBlocked && (
+                  <button
+                    type="button"
+                    onClick={() => lastReplyAudio && playVoiceResponse(lastReplyAudio.audioUrl, lastReplyAudio.text)}
+                    style={{
+                      background: "linear-gradient(120deg, #ff77ff 0%, #ed55ed 100%)",
+                      color: "#ffffff",
+                      border: "none",
+                      borderRadius: "999px",
+                      padding: "6px 14px",
+                      fontSize: "12px",
+                      fontWeight: "700",
+                      cursor: "pointer",
+                    }}
+                  >
+                    🔊 Tap to Play Audio Reply
+                  </button>
+                )}
+                {!autoplayBlocked && lastReplyAudio && voiceState === "idle" && (
+                  <button
+                    type="button"
+                    onClick={() => playVoiceResponse(lastReplyAudio.audioUrl, lastReplyAudio.text)}
+                    style={{
+                      background: "#ffffff",
+                      border: "1px solid #f0abfc",
+                      borderRadius: "999px",
+                      padding: "5px 12px",
+                      fontSize: "12px",
+                      fontWeight: "600",
+                      color: "#a21caf",
+                      cursor: "pointer",
+                    }}
+                  >
+                    🔊 Replay Last Reply
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={togglePlaybackSpeed}
+                  style={{
+                    background: playbackSpeed === 1.25 ? "#fae8ff" : "#ffffff",
+                    border: "1px solid #f0e8f1",
+                    borderRadius: "999px",
+                    padding: "5px 12px",
+                    fontSize: "12px",
+                    fontWeight: "700",
+                    color: playbackSpeed === 1.25 ? "#a21caf" : "#475569",
+                    cursor: "pointer",
+                  }}
+                >
+                  Speed: {playbackSpeed}x
+                </button>
               </div>
             )}
           </div>

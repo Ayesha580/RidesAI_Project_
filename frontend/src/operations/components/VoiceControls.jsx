@@ -71,7 +71,15 @@ export default function VoiceControls({ onTranscript, speechText, disabled = fal
       .trim();
   };
 
-  const speak = () => {
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const [speaking, setSpeaking] = useState(false);
+
+  const stopSpeaking = () => {
+    if (canSpeak) window.speechSynthesis.cancel();
+    setSpeaking(false);
+  };
+
+  const speak = (speedOverride = null) => {
     setVoiceError("");
     if (!canSpeak) {
       setVoiceError("Voice playback is not supported in this browser.");
@@ -82,17 +90,66 @@ export default function VoiceControls({ onTranscript, speechText, disabled = fal
       setVoiceError("Send a message first; the assistant response will be available to play here.");
       return;
     }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(cleaned);
-    utterance.lang = navigator.language || "en-US";
-    window.speechSynthesis.speak(utterance);
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(cleaned);
+      utterance.lang = navigator.language || "en-US";
+      const rate = speedOverride || playbackSpeed;
+      utterance.rate = rate === 1.25 ? 1.2 : 1.0;
+      utterance.onstart = () => setSpeaking(true);
+      utterance.onend = () => setSpeaking(false);
+      utterance.onerror = () => {
+        setSpeaking(false);
+        setVoiceError("Playback blocked or interrupted — tap Replay to hear assistant response.");
+      };
+      setSpeaking(true);
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setSpeaking(false);
+      setVoiceError("Tap Replay to play assistant voice response.");
+    }
   };
 
   return <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
     <button type="button" className="ad-btn ad-btn-ghost" disabled={disabled} onClick={listening ? stopListening : startListening} aria-pressed={listening}>
-      {listening ? "■ Stop recording" : "🎙 Speak"}
+      {listening ? "■ Stop listening" : "🎙 Speak"}
     </button>
-    <button type="button" className="ad-btn ad-btn-ghost" disabled={disabled || !speechText?.trim()} onClick={speak}>🔊 Play assistant reply</button>
+    <button
+      type="button"
+      className="ad-btn ad-btn-ghost"
+      disabled={disabled || !speechText?.trim()}
+      onClick={() => (speaking ? stopSpeaking() : speak())}
+    >
+      {speaking ? "⏹ Stop Audio" : "🔊 Replay Reply"}
+    </button>
+    <button
+      type="button"
+      className="ad-btn ad-btn-ghost"
+      disabled={disabled}
+      onClick={() => {
+        const next = playbackSpeed === 1 ? 1.25 : 1;
+        setPlaybackSpeed(next);
+        if (speaking) speak(next);
+      }}
+      title="Toggle playback speed"
+    >
+      {playbackSpeed}x
+    </button>
+    {(listening || speaking) && (
+      <span
+        style={{
+          fontSize: 12,
+          fontWeight: 600,
+          padding: "4px 10px",
+          borderRadius: 999,
+          background: "#fff0ff",
+          border: "1px solid #f0abfc",
+          color: "#a94acb",
+        }}
+      >
+        {listening ? "Listening..." : `Speaking (${playbackSpeed}x)...`}
+      </span>
+    )}
     {voiceError && <small role="status" style={{ color: "#b91c1c", flexBasis: "100%" }}>{voiceError}</small>}
   </div>;
 }

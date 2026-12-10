@@ -3,6 +3,8 @@ import logging
 import os
 import re
 import threading
+import uuid
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 import requests
@@ -33,6 +35,26 @@ from .whatsapp_service import WhatsAppService, send_whatsapp_message
 from .whatsapp_agent import process_incoming_whatsapp_message
 
 logger = logging.getLogger(__name__)
+
+
+def _json_safe_metadata(value):
+    """Recursively converts Decimal / UUID / date objects so JSONField inserts never fail."""
+    if isinstance(value, Decimal):
+        try:
+            if value == value.to_integral_value():
+                return int(value)
+        except Exception:
+            pass
+        return float(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _json_safe_metadata(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_metadata(v) for v in value]
+    return value
 
 
 ORDER_TRANSITIONS = ALLOWED_ORDER_TRANSITIONS
@@ -1347,6 +1369,10 @@ class PublicAgentChatAPIView(APIView):
         elif biz_context.get("order_summary"):
             order_summary = biz_context.get("order_summary")
 
+        order_summary = _json_safe_metadata(order_summary)
+        safe_result = _json_safe_metadata(result or {})
+        safe_menu_items = _json_safe_metadata(menu_items)
+
         # Synthesize TTS voice reply
         audio_base64 = None
         audio_url = None
@@ -1359,13 +1385,13 @@ class PublicAgentChatAPIView(APIView):
             conversation=conversation,
             role="assistant",
             content=answer,
-            metadata={
+            metadata=_json_safe_metadata({
                 "is_voice": True,
                 "has_audio": bool(audio_base64),
-                "action_result": result or {},
-                "menu_items": menu_items,
+                "action_result": safe_result,
+                "menu_items": safe_menu_items,
                 "order_summary": order_summary,
-            }
+            })
         )
 
         return Response({
@@ -1376,10 +1402,11 @@ class PublicAgentChatAPIView(APIView):
             "answer": answer,
             "audio_base64": audio_base64,
             "audio_url": audio_url,
-            "menu_items": menu_items,
+            "menu_items": safe_menu_items,
             "order_summary": order_summary,
+            "order_updated": bool(order_summary and order_summary.get("order_updated")),
             "status": conversation.status,
-            "action_result": result,
+            "action_result": safe_result if result else None,
         })
 
     def _public_action(self, company, conversation, action):
