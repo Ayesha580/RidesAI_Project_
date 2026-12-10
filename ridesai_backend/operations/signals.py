@@ -104,6 +104,7 @@ from .models import (
     ClinicAppointment,
     ClinicPatient,
     Customer,
+    DispatchTicket,
     GroceryCustomer,
     GroceryOrder,
     HospitalAppointment,
@@ -544,4 +545,47 @@ def sync_grocery_customer_to_integrations(sender, instance, **kwargs):
         }
 
     _schedule_vertical_sync(instance.company_id, "customer.upserted", "grocery", _build)
+
+
+@receiver(post_save, sender=DispatchTicket)
+def sync_dispatch_ticket_to_integrations(sender, instance, created, **kwargs):
+    if kwargs.get("raw") or not instance.company_id:
+        return
+    evt = "order.created" if created else "order.updated"
+    tid = instance.id
+    dept = (instance.target_department or "dispatch").strip().lower() or "dispatch"
+
+    def _build():
+        fresh = (
+            DispatchTicket.objects.filter(pk=tid)
+            .select_related("order")
+            .first()
+        )
+        if not fresh:
+            return None
+        total_amt = float(fresh.order.total or 0) if fresh.order else 0.0
+        src = fresh.source_department or "counter"
+        tgt = fresh.target_department or "dispatch"
+        summary = fresh.items_summary or f"Dispatch {src.title()} -> {tgt.title()}"
+        note_parts = [f"Route: {src} -> {tgt}", f"Priority: {fresh.priority}"]
+        if fresh.reference_code:
+            note_parts.append(f"Ref: {fresh.reference_code}")
+        if fresh.notes:
+            note_parts.append(fresh.notes)
+        return {
+            "record_key": f"dispatch:{fresh.id}",
+            "vertical": "dispatch",
+            "department": tgt,
+            "order_code": fresh.ticket_code,
+            "customer_name": fresh.customer_name or "Walk-in Customer",
+            "customer_phone": fresh.customer_phone or "",
+            "status": fresh.status,
+            "items_summary": summary,
+            "total_amount": total_amt,
+            "notes": " | ".join(note_parts),
+            "updated_at": _iso(fresh.updated_at),
+        }
+
+    _schedule_vertical_sync(instance.company_id, evt, dept, _build)
+
 

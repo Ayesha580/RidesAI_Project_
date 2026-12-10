@@ -19,10 +19,12 @@ logger = logging.getLogger("operations.whatsapp")
 NON_LATIN_SCRIPT_PATTERN = re.compile(r"[\u0900-\u097F\u0600-\u06FF]")
 
 DEFAULT_STT_PROMPT = (
-    "Customer speaking in English, Urdu, or Roman Urdu about restaurant menu, food orders, "
-    "medicines, pharmacy, clinic appointments, or retail products. Phrases: menu bhej do, "
-    "order karna hai, kya items hain, rate kya hai, zinger burger, fries, panadol. "
-    "Pakistani phone numbers and digits: 03001234567, 03090139836, 03123456789, address, street."
+    "Customer or staff speaking in English, Urdu, or Roman Urdu about orders, edits, or department dispatch: "
+    "restaurant food orders, medicines, pharmacy, clinic appointments, hospital OPD, retail, or grocery items. "
+    "Common phrases: menu bhej do, order karna hai, kya items hain, rate kya hai, zinger burger, fries, panadol, "
+    "ek add kar do, do burger add karo, fries remove kar do, quantity change karo, order edit karna hai, "
+    "kitchen bhej do, pharmacy dispatch karo, counter ready, order #ORD-1001. "
+    "Pakistani phone numbers and digits: 03001234567, 03090139836, 03123456789, address, street, phase, sector."
 )
 
 
@@ -36,9 +38,11 @@ def transliterate_to_roman_urdu(text: str) -> str:
         return text
 
     instruction = (
-        "Transliterate the following spoken Urdu/Hindi customer message into natural Roman Urdu using "
-        "ONLY English/Latin letters (keep English words like menu, burger, fries, order, delivery as-is). "
-        "Do NOT translate meaning away or add commentary. Return ONLY the Roman Urdu sentence."
+        "Transliterate the following spoken Urdu/Hindi/mixed-English customer or staff message into natural Roman Urdu "
+        "using ONLY English/Latin letters. Preserve ALL catalog item names, product titles, English words, numbers, "
+        "quantities, order codes (e.g. ORD-1001), phone numbers, and department names (kitchen, pharmacy, counter, "
+        "reception, delivery, lab) verbatim (e.g. 'ek zinger burger aur do fries add kar do', 'kitchen ko dispatch karo'). "
+        "Do NOT translate meaning away or drop item quantities/names. Return ONLY the Roman Urdu sentence."
     )
 
     # 1. Try Groq (high-speed LLM)
