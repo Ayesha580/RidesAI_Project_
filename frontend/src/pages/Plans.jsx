@@ -78,6 +78,12 @@ export default function Plans() {
     display_price_formatted: "$90.86",
     usd_price_formatted: "$90.86",
   };
+  const includedFeatures =
+    Array.isArray(primaryPlan?.included_features) && primaryPlan.included_features.length > 0
+      ? primaryPlan.included_features
+      : Array.isArray(pricingCfg?.included_features) && pricingCfg.included_features.length > 0
+      ? pricingCfg.included_features
+      : features;
 
   return (
     <div className="lp pl-page">
@@ -127,8 +133,8 @@ export default function Plans() {
               <div className="pl-main">
                 <h3>Everything included</h3>
                 <ul className="pl-features">
-                  {features.map((feature, i) => (
-                    <li key={feature} className="pl-reveal" style={{ transitionDelay: `${i * 45}ms` }}>
+                  {includedFeatures.map((feature, i) => (
+                    <li key={`${country}-${feature}`} className="pl-reveal in" style={{ transitionDelay: `${i * 35}ms` }}>
                       <i>✓</i>{feature}
                     </li>
                   ))}

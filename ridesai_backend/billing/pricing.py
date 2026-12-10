@@ -122,6 +122,27 @@ DEFAULT_REGIONAL_TIERS: Dict[str, List[Dict[str, Any]]] = {
     ],
 }
 
+CORE_INCLUDED_FEATURES: List[str] = [
+    "AI Voice & Chat Agent",
+    "Multi-Vertical Dashboard & Orders/POS",
+    "Customer & Staff Management",
+    "Inventory & Reports",
+    "WhatsApp & Web Widget",
+    "3-day billing grace period",
+]
+
+EXPANSION_INCLUDED_FEATURES: List[str] = [
+    "Google Sheets Live Auto-Sync",
+    "Multi-Department POS/ERP Webhooks",
+    "Assisted Custom Software Integration Setup (included in fixed plan, configured by Rides AI team)",
+]
+
+REGIONAL_INCLUDED_FEATURES: Dict[str, List[str]] = {
+    "PK": list(CORE_INCLUDED_FEATURES),
+    "US": list(CORE_INCLUDED_FEATURES) + list(EXPANSION_INCLUDED_FEATURES),
+    "GB": list(CORE_INCLUDED_FEATURES) + list(EXPANSION_INCLUDED_FEATURES),
+}
+
 
 def get_fx_config(country_code: Optional[str]) -> Dict[str, Any]:
     code = normalize_country_code(country_code)
@@ -176,6 +197,7 @@ def build_pricing_config(country_code: Optional[str] = "US") -> Dict[str, Any]:
         db_plans[(p.name.strip().lower(), p.billing_cycle.strip().lower())] = p
 
     polar_products = getattr(settings, "POLAR_PRODUCTS", {}) or {}
+    default_included = list(REGIONAL_INCLUDED_FEATURES.get(code, CORE_INCLUDED_FEATURES))
 
     plans_out: List[Dict[str, Any]] = []
     for tier in raw_tiers:
@@ -190,6 +212,8 @@ def build_pricing_config(country_code: Optional[str] = "US") -> Dict[str, Any]:
             polar_id = str(polar_products[t_name].get(t_cycle) or "")
 
         conv = _format_local_price(usd_dec, fx)
+        tier_features = tier.get("included_features")
+        included_list = list(tier_features) if isinstance(tier_features, list) else list(default_included)
         plans_out.append({
             "key": tier["key"],
             "plan_id": matched_plan.id if matched_plan else None,
@@ -205,6 +229,7 @@ def build_pricing_config(country_code: Optional[str] = "US") -> Dict[str, Any]:
             "display_price": conv["display_price"],
             "display_price_formatted": conv["display_price_formatted"],
             "billing_currency": BILLING_CURRENCY,
+            "included_features": included_list,
         })
 
     supported_regions = []
@@ -224,6 +249,7 @@ def build_pricing_config(country_code: Optional[str] = "US") -> Dict[str, Any]:
         "pricing_model": "fixed",
         "billing_currency": BILLING_CURRENCY,
         "billing_note": BILLING_NOTE,
+        "included_features": default_included,
         "display_currency": {
             "code": fx["currency"],
             "symbol": fx["symbol"],
