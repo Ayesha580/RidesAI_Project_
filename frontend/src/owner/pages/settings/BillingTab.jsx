@@ -468,9 +468,11 @@ export default function BillingTab({ suspended }) {
 
           <section className="se-card">
             <h3>What's included</h3>
-            <p className="se-sub">Everything in your plan</p>
+            <p className="se-sub">Everything in your plan ({pricingCfg?.country_display || "United States"})</p>
             <ul className="se-incl">
-              {INCLUDED.map((t) => <li key={t}><span>✓</span>{t}</li>)}
+              {(pricingCfg?.plans?.[0]?.included_features || pricingCfg?.included_features || INCLUDED).map((t) => (
+                <li key={t}><span>✓</span>{t}</li>
+              ))}
             </ul>
             <p className="se-note">
               Payments are handled securely by Polar. You can cancel anytime and keep access until the period ends.

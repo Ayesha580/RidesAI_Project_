@@ -219,7 +219,7 @@ export default function Billing() {
           <aside className="ad-card bl-side">
             <h3>What's included</h3>
             <ul>
-              {INCLUDED.map((t) => (
+              {(pricingCfg?.plans?.[0]?.included_features || pricingCfg?.included_features || INCLUDED).map((t) => (
                 <li key={t}><span>✓</span>{t}</li>
               ))}
             </ul>

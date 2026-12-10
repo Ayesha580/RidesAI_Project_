@@ -437,6 +437,11 @@ class RegionalFeatureGatingAndPricingTests(TestCase):
         self.assertEqual(us_cfg["display_currency"]["symbol"], "$")
         self.assertEqual(us_cfg["plans"][0]["usd_price"], 90.86)
         self.assertEqual(us_cfg["plans"][0]["display_price_formatted"], "$90.86")
+        us_feats = us_cfg["plans"][0]["included_features"]
+        self.assertIn("AI Voice & Chat Agent", us_feats)
+        self.assertIn("Google Sheets Live Auto-Sync", us_feats)
+        self.assertIn("Multi-Department POS/ERP Webhooks", us_feats)
+        self.assertTrue(any("Assisted Custom Software Integration" in f for f in us_feats))
 
         gb_cfg = anon.get("/api/billing/pricing-config/?country=GB").json()
         self.assertEqual(gb_cfg["billing_currency"], "USD")
@@ -444,6 +449,10 @@ class RegionalFeatureGatingAndPricingTests(TestCase):
         self.assertEqual(gb_cfg["display_currency"]["symbol"], "£")
         self.assertEqual(gb_cfg["plans"][0]["usd_price"], 90.86)
         self.assertEqual(gb_cfg["plans"][0]["display_price_formatted"], "£71.78")
+        gb_feats = gb_cfg["plans"][0]["included_features"]
+        self.assertIn("Google Sheets Live Auto-Sync", gb_feats)
+        self.assertIn("Multi-Department POS/ERP Webhooks", gb_feats)
+        self.assertTrue(any("Assisted Custom Software Integration" in f for f in gb_feats))
 
         pk_cfg = anon.get("/api/billing/pricing-config/?country=PK").json()
         self.assertEqual(pk_cfg["billing_currency"], "USD")
@@ -452,6 +461,13 @@ class RegionalFeatureGatingAndPricingTests(TestCase):
         self.assertEqual(pk_cfg["plans"][0]["usd_price"], 35.0)
         self.assertEqual(pk_cfg["plans"][0]["display_price_formatted"], "Rs. 9,730")
         self.assertIn("billed in USD", pk_cfg["billing_note"])
+        pk_feats = pk_cfg["plans"][0]["included_features"]
+        self.assertIn("AI Voice & Chat Agent", pk_feats)
+        self.assertIn("3-day billing grace period", pk_feats)
+        pk_joined = " | ".join(pk_feats)
+        self.assertNotIn("Google Sheets", pk_joined)
+        self.assertNotIn("Webhook", pk_joined)
+        self.assertNotIn("Custom Software", pk_joined)
 
     @patch("operations.integrations_service.requests.post")
     def test_superadmin_assisted_integration_setup_for_other_company(self, mock_post):
