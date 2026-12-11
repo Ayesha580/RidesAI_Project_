@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { pharmacyApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -25,10 +27,6 @@ const STATUS_BADGE = {
   cancelled: { bg: "#f3f4f6", color: "#4b5563", label: "Cancelled" },
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 function formatDateTime(iso) {
   if (!iso) return "—";
   try {
@@ -45,6 +43,9 @@ function formatDateTime(iso) {
 
 export default function PharmacyOrdersPOS({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [orders, setOrders] = useState([]);
   const [summary, setSummary] = useState({
     today_orders: 0,
@@ -846,7 +847,7 @@ export default function PharmacyOrdersPOS({ staff = false }) {
 
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                     <div>
-                      <label style={labelStyle}>Discount (Rs.)</label>
+                      <label style={labelStyle}>Discount ({currLabel})</label>
                       <input
                         type="number"
                         min="0"
@@ -856,7 +857,7 @@ export default function PharmacyOrdersPOS({ staff = false }) {
                       />
                     </div>
                     <div>
-                      <label style={labelStyle}>Delivery Fee (Rs.)</label>
+                      <label style={labelStyle}>Delivery Fee ({currLabel})</label>
                       <input
                         type="number"
                         min="0"

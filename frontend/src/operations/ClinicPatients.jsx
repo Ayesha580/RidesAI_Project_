@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { clinicApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -16,12 +18,10 @@ const EMPTY_FORM = {
   medical_history: "",
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function ClinicPatients({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
   const basePrefix = staff ? "/staff/m" : "/owner/m";
   const navigate = useNavigate();
 

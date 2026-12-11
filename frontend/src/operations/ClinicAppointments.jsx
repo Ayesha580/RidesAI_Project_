@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { clinicApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -19,12 +21,11 @@ function todayIso() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function ClinicAppointments({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const basePrefix = staff ? "/staff/m" : "/owner/m";
   const navigate = useNavigate();
   const [selectedDate, setSelectedDate] = useState(todayIso());
@@ -951,7 +952,7 @@ export default function ClinicAppointments({ staff = false }) {
               )}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 <div>
-                  <label style={labelStyle}>Fee (Rs.)</label>
+                  <label style={labelStyle}>Fee ({currLabel})</label>
                   <input
                     type="number"
                     min="0"

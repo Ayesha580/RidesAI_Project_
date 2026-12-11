@@ -4,13 +4,18 @@ Standard 80mm printer column width: 48 characters (Font A).
 """
 
 import textwrap
-from .receipt_formatter import build_receipt_payload
+from .receipt_formatter import (
+    build_receipt_payload,
+    format_receipt_amount,
+    get_company_currency_symbol,
+)
 
 # ESC/POS Constants
 ESC = b"\x1b"
 GS = b"\x1d"
 
 CMD_INIT = ESC + b"@"
+CODEPAGE_WPC1252 = ESC + b"t\x10"  # PC1252 / Windows-1252 for £, $, € support
 ALIGN_LEFT = ESC + b"a\x00"
 ALIGN_CENTER = ESC + b"a\x01"
 ALIGN_RIGHT = ESC + b"a\x02"
@@ -28,8 +33,8 @@ WIDTH_80MM = 48
 
 
 def _encode_text(text: str) -> bytes:
-    """Encode unicode text safely for ESC/POS printing."""
-    return text.encode("ascii", errors="replace")
+    """Encode unicode text safely for ESC/POS printing (cp1252 supports £, $, etc.)."""
+    return text.encode("cp1252", errors="replace")
 
 
 def _two_columns(left: str, right: str, width: int = WIDTH_80MM) -> str:
@@ -70,10 +75,15 @@ def build_invoice_escpos(order, company=None) -> bytes:
     ord_info = payload["order"]
     items = payload["items"]
     totals = payload["totals"]
-    currency_symbol = payload.get("currency_symbol") or biz.get("currency_symbol") or "Rs."
+    currency_symbol = (
+        payload.get("currency_symbol")
+        or biz.get("currency_symbol")
+        or get_company_currency_symbol(company or getattr(order, "company", None))
+    )
 
     buf = bytearray()
     buf.extend(CMD_INIT)
+    buf.extend(CODEPAGE_WPC1252)
 
     # 1. Store Header
     buf.extend(ALIGN_CENTER)
@@ -115,21 +125,21 @@ def build_invoice_escpos(order, company=None) -> bytes:
     # 4. Item List
     for item in items:
         qty_display = f"{item['quantity']:g}"
-        total_display = f"{currency_symbol} {item['line_total']:.2f}"
+        total_display = format_receipt_amount(item["line_total"], currency_symbol)
         for formatted_line in _three_columns(item["name"], qty_display, total_display):
             buf.extend(_encode_text(formatted_line) + LINE_FEED)
 
     buf.extend(_encode_text("-" * WIDTH_80MM) + LINE_FEED)
 
     # 5. Financial Summary
-    buf.extend(_encode_text(_two_columns("Subtotal:", f"{currency_symbol} {totals['subtotal']:.2f}")) + LINE_FEED)
+    buf.extend(_encode_text(_two_columns("Subtotal:", format_receipt_amount(totals["subtotal"], currency_symbol))) + LINE_FEED)
     if totals["delivery_fee"] > 0:
-        buf.extend(_encode_text(_two_columns("Delivery Fee:", f"{currency_symbol} {totals['delivery_fee']:.2f}")) + LINE_FEED)
+        buf.extend(_encode_text(_two_columns("Delivery Fee:", format_receipt_amount(totals["delivery_fee"], currency_symbol))) + LINE_FEED)
 
     buf.extend(_encode_text("=" * WIDTH_80MM) + LINE_FEED)
     buf.extend(TXT_2HEIGHT)
     buf.extend(TXT_BOLD)
-    buf.extend(_encode_text(_two_columns("TOTAL AMOUNT:", f"{currency_symbol} {totals['total']:.2f}")) + LINE_FEED)
+    buf.extend(_encode_text(_two_columns("TOTAL AMOUNT:", format_receipt_amount(totals["total"], currency_symbol))) + LINE_FEED)
     buf.extend(TXT_NORMAL)
     buf.extend(_encode_text("=" * WIDTH_80MM) + LINE_FEED)
 

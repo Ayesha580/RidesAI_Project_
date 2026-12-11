@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { clinicApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -18,16 +20,15 @@ const SOURCE_LABELS = {
   dashboard: { label: "Dashboard", color: "#0284c7" },
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 function csvCell(v) {
   return `"${String(v ?? "").replace(/"/g, '""')}"`;
 }
 
 export default function ClinicReports({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [period, setPeriod] = useState("30d");
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -67,25 +68,25 @@ export default function ClinicReports({ staff = false }) {
       [],
       ["FINANCIAL SUMMARY"],
       ["Metric", "Value"],
-      ["Gross Billed (Rs.)", fin.gross_billed ?? 0],
-      ["Total Collected (Rs.)", fin.total_collected ?? 0],
-      ["Pending Dues (Rs.)", fin.pending_dues ?? 0],
+      [`Gross Billed (${currLabel})`, fin.gross_billed ?? 0],
+      [`Total Collected (${currLabel})`, fin.total_collected ?? 0],
+      [`Pending Dues (${currLabel})`, fin.pending_dues ?? 0],
       ["Collection Rate (%)", fin.collection_rate_pct ?? 0],
       ["Total Visits", fin.total_visits ?? 0],
       ["Completed Visits", fin.completed_visits ?? 0],
-      ["Average Bill Value (Rs.)", fin.average_bill_value ?? 0],
+      [`Average Bill Value (${currLabel})`, fin.average_bill_value ?? 0],
       ["Total Prescriptions", fin.total_prescriptions ?? 0],
       [],
       ["DOCTOR PERFORMANCE"],
-      ["Doctor", "Specialization", "Visits", "Completed", "Billed (Rs.)", "Collected (Rs.)"],
+      ["Doctor", "Specialization", "Visits", "Completed", `Billed (${currLabel})`, `Collected (${currLabel})`],
       ...docPerf.map((d) => [d.doctor_name, d.specialization, d.visits, d.completed, d.billed, d.collected]),
       [],
       ["SERVICES & PROCEDURES"],
-      ["Service", "Category", "Count", "Revenue (Rs.)"],
+      ["Service", "Category", "Count", `Revenue (${currLabel})`],
       ...srvBreak.map((s) => [s.service_name, s.category, s.count, s.revenue]),
       [],
       ["DAILY TREND"],
-      ["Date", "Visits", "Billed (Rs.)", "Collected (Rs.)"],
+      ["Date", "Visits", `Billed (${currLabel})`, `Collected (${currLabel})`],
       ...trend.map((t) => [t.date, t.visits, t.billed, t.collected]),
     ];
 

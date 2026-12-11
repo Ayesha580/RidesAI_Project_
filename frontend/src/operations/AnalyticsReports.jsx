@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { analyticsApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
 
@@ -13,12 +15,7 @@ const RANGES = [
   ["custom", "Custom Range"],
 ];
 
-function formatRs(val) {
-  const num = Number(val || 0);
-  return `Rs. ${num.toLocaleString("en-PK", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-}
-
-function RevenueTrendChart({ series, metric }) {
+function RevenueTrendChart({ series, metric, country }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const W = 760;
   const H = 250;
@@ -65,7 +62,7 @@ function RevenueTrendChart({ series, metric }) {
           }}
         >
           <div style={{ fontWeight: 700, color: "#ff77ff" }}>{activePoint.label} ({activePoint.date})</div>
-          <div>Revenue: <strong>{formatRs(activePoint.revenue)}</strong></div>
+          <div>Revenue: <strong>{formatCompanyMoney(activePoint.revenue, country)}</strong></div>
           <div>Orders / Bookings: <strong>{activePoint.orders_count}</strong> · AI Chats: <strong>{activePoint.ai_conversations}</strong></div>
         </div>
       )}
@@ -200,6 +197,9 @@ function DonutBreakdown({ items, centerLabel }) {
 }
 
 export default function AnalyticsReports({ staff = false }) {
+  const { user } = useAuth();
+  const formatRs = (val) => formatCompanyMoney(val, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [range, setRange] = useState("30d");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -271,13 +271,13 @@ export default function AnalyticsReports({ staff = false }) {
           <td>${r.items}</td>
           <td>${r.status}</td>
           <td>${r.channel}</td>
-          <td style="text-align:right;font-weight:700;">Rs. ${Number(r.total || 0).toFixed(2)}</td>
+          <td style="text-align:right;font-weight:700;">${formatRs(r.total)}</td>
         </tr>`
       )
       .join("");
 
     const topHtml = (data.top_items || [])
-      .map((it) => `<tr><td>${it.name}</td><td style="text-align:right;">${it.quantity}</td><td style="text-align:right;font-weight:700;">Rs. ${Number(it.revenue || 0).toFixed(2)}</td></tr>`)
+      .map((it) => `<tr><td>${it.name}</td><td style="text-align:right;">${it.quantity}</td><td style="text-align:right;font-weight:700;">${formatRs(it.revenue)}</td></tr>`)
       .join("");
 
     const win = window.open("", "_blank", "width=960,height=760");
@@ -476,7 +476,7 @@ export default function AnalyticsReports({ staff = false }) {
                     cursor: "pointer",
                   }}
                 >
-                  Revenue (Rs.)
+                  Revenue ({currLabel})
                 </button>
                 <button
                   type="button"
@@ -500,7 +500,7 @@ export default function AnalyticsReports({ staff = false }) {
             {series.length === 0 ? (
               <p style={{ color: "#94a3b8", textAlign: "center", padding: 24 }}>No time-series data for this period.</p>
             ) : (
-              <RevenueTrendChart series={series} metric={metric} />
+              <RevenueTrendChart series={series} metric={metric} country={user?.country} />
             )}
           </section>
 

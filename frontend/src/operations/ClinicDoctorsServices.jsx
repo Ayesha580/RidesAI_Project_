@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { clinicApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -37,12 +39,11 @@ const EMPTY_SRV_FORM = {
   is_active: true,
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function ClinicDoctorsServices({ staff = false, defaultTab = "doctors" }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [tab, setTab] = useState(defaultTab);
   const [doctors, setDoctors] = useState([]);
   const [services, setServices] = useState([]);
@@ -630,7 +631,7 @@ export default function ClinicDoctorsServices({ staff = false, defaultTab = "doc
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
                 <div>
-                  <label style={labelStyle}>Consultation Fee (Rs.)</label>
+                  <label style={labelStyle}>Consultation Fee ({currLabel})</label>
                   <input
                     type="number"
                     min="0"
@@ -640,7 +641,7 @@ export default function ClinicDoctorsServices({ staff = false, defaultTab = "doc
                   />
                 </div>
                 <div>
-                  <label style={labelStyle}>Follow-Up Fee (Rs.)</label>
+                  <label style={labelStyle}>Follow-Up Fee ({currLabel})</label>
                   <input
                     type="number"
                     min="0"
@@ -763,7 +764,7 @@ export default function ClinicDoctorsServices({ staff = false, defaultTab = "doc
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 <div>
-                  <label style={labelStyle}>Price (Rs.)</label>
+                  <label style={labelStyle}>Price ({currLabel})</label>
                   <input
                     type="number"
                     min="0"

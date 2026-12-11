@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
 import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { customersApi, operationsApi, tablesApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
 import { staffApi } from "../api/StaffApi";
@@ -154,7 +155,7 @@ function OwnerOrdersWorkspace({ user }) {
       return;
     }
     if (orderType === "delivery" && liveTotal < 500) {
-      setCreateErr("Minimum order amount for delivery is Rs. 500. Please add more items or switch to Takeaway/Dine-In.");
+      setCreateErr(`Minimum order amount for delivery is ${formatCompanyMoney(500, user?.country)}. Please add more items or switch to Takeaway/Dine-In.`);
       return;
     }
     if (orderType === "dine_in" && tables.length > 0 && !tableId && !allowWaitingArea) {
@@ -744,7 +745,7 @@ function OwnerOrdersWorkspace({ user }) {
                         <option value="">Select menu item...</option>
                         {catalog.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.name} — Rs. {Number(c.price || 0).toLocaleString()}
+                            {c.name} — {formatCompanyMoney(c.price, user?.country)}
                           </option>
                         ))}
                       </select>
@@ -809,7 +810,7 @@ function OwnerOrdersWorkspace({ user }) {
                                     />
                                     <span>
                                       {opt.name}
-                                      {Number(opt.price || 0) > 0 ? ` (+Rs. ${opt.price})` : ""}
+                                      {Number(opt.price || 0) > 0 ? ` (+${formatCompanyMoney(opt.price, user?.country)})` : ""}
                                     </span>
                                   </label>
                                 );
@@ -857,8 +858,8 @@ function OwnerOrdersWorkspace({ user }) {
                   fontWeight: 700,
                 }}
               >
-                ⚠ Minimum order amount for delivery is Rs. 500 (current subtotal: Rs.{" "}
-                {liveTotal.toLocaleString("en-PK", { maximumFractionDigits: 0 })}). Add more items or switch to Takeaway/Dine-In.
+                ⚠ Minimum order amount for delivery is {formatCompanyMoney(500, user?.country)} (current subtotal:{" "}
+                {formatCompanyMoney(liveTotal, user?.country)}). Add more items or switch to Takeaway/Dine-In.
               </div>
             )}
 
@@ -875,7 +876,7 @@ function OwnerOrdersWorkspace({ user }) {
               <div>
                 <div style={{ fontSize: 11.5, color: "#7f7288", fontWeight: 600 }}>Estimated Total</div>
                 <div style={{ fontSize: 20, fontWeight: 800, color: "#211426" }}>
-                  Rs. {liveTotal.toLocaleString("en-PK", { maximumFractionDigits: 0 })}
+                  {formatCompanyMoney(liveTotal, user?.country)}
                 </div>
               </div>
 

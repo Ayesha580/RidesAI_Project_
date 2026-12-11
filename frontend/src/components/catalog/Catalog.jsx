@@ -1,6 +1,8 @@
 
 import React, { useEffect, useState } from "react";
 import axiosClient from "../../api/axiosClient";
+import { useAuth } from "../../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../../constants/currency";
 import {
   FiPlus, FiSearch, FiEdit2, FiTrash2, FiPackage,
   FiUpload, FiDownload, FiX, FiTag, FiLayers,
@@ -58,7 +60,8 @@ const emptyForm = {
 };
 
 export default function Catalog({ moduleKey }) {
-    const [business, setBusiness] = useState("general");
+  const { user } = useAuth();
+  const [business, setBusiness] = useState("general");
   const [items, setItems] = useState([]);
   const [categories, setCategories] = useState([]);
   const [deals, setDeals] = useState([]);
@@ -89,10 +92,10 @@ export default function Catalog({ moduleKey }) {
    const config = moduleConfig[moduleKey] || businessConfig[business] || businessConfig.general;
 
   useEffect(() => {
-    const user = JSON.parse(localStorage.getItem("user") || "{}");
-    const type = user.company?.business_type || user.business_type || "";
+    const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
+    const type = user?.business_type || storedUser.company?.business_type || storedUser.business_type || "";
     setBusiness(getBusinessKey(type));
-  }, []);
+  }, [user?.business_type]);
 
   useEffect(() => {
     loadData();
@@ -417,7 +420,7 @@ export default function Catalog({ moduleKey }) {
                     </td>
                     <td>{item.category_name || "Uncategorized"}</td>
                     <td><span>{item.sku || "—"}</span><small className="table-sub">{item.barcode || ""}</small></td>
-                    <td className="price-cell">{Number(item.price).toLocaleString()}</td>
+                    <td className="price-cell">{formatCompanyMoney(item.price, user?.country)}</td>
                     <td>
                       {stock?.is_unlimited ? <span className="stock-unlimited">Unlimited</span> : <div className="stock-cell"><strong>{stock?.quantity ?? 0} {item.unit}</strong><div className="stock-actions"><button title="Add stock" onClick={() => openStock(item, "add")}><FiPlus /></button><button title="Remove stock" onClick={() => openStock(item, "remove")}><FiMinus /></button></div></div>}
                     </td>
@@ -442,7 +445,7 @@ export default function Catalog({ moduleKey }) {
       {activeTab === "deals" && <div className="catalog-section">
         <div className="catalog-section-heading"><div><h2>Deals & Offers</h2><p>Create bundles, discounts and business packages.</p></div><button className="catalog-btn primary" onClick={() => alert("Deal creation form will be connected next.")}><FiPlus /> Add Deal</button></div>
         <div className="catalog-deal-grid">
-          {deals.map(deal => <div className="catalog-deal-card" key={deal.id}><span><FiTag /></span><h3>{deal.name}</h3><p>{deal.description}</p><strong>{Number(deal.price).toLocaleString()}</strong><small>{deal.is_active ? "Active" : "Inactive"}</small></div>)}
+          {deals.map(deal => <div className="catalog-deal-card" key={deal.id}><span><FiTag /></span><h3>{deal.name}</h3><p>{deal.description}</p><strong>{formatCompanyMoney(deal.price, user?.country)}</strong><small>{deal.is_active ? "Active" : "Inactive"}</small></div>)}
           {!deals.length && <div className="catalog-empty">No deals or offers created yet.</div>}
         </div>
       </div>}
@@ -510,7 +513,7 @@ export default function Catalog({ moduleKey }) {
               <div className="catalog-section-heading">
                 <div>
                   <h3>Modifiers & Add-ons</h3>
-                  <p>Configure sizes, spice levels, or paid extras (e.g. Extra Cheese +Rs. 100). Shown on POS, KDS, and AI Agent.</p>
+                  <p>Configure sizes, spice levels, or paid extras (e.g. Extra Cheese +{formatCompanyMoney(100, user?.country)}). Shown on POS, KDS, and AI Agent.</p>
                 </div>
                 <button
                   type="button"
@@ -596,7 +599,7 @@ export default function Catalog({ moduleKey }) {
                         type="number"
                         min="0"
                         step="1"
-                        placeholder="+Rs. Price"
+                        placeholder={`+${getCurrencyLabel(user?.country)} Price`}
                         value={opt.price ?? 0}
                         onChange={e => {
                           const next = [...(form.modifiers_schema || [])];

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { retailApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
 
@@ -276,6 +278,7 @@ const css = `
 `;
 
 export default function RetailFulfillment({ staff = false }) {
+  const { user } = useAuth();
   const [orders, setOrders] = useState([]);
   const [kpis, setKpis] = useState({
     total: 0,
@@ -519,12 +522,12 @@ export default function RetailFulfillment({ staff = false }) {
                   {o.items.map((it) => (
                     <div key={it.id} className="rf-item-row">
                       <span>{it.quantity}x {it.item_name}</span>
-                      <span>Rs. {parseFloat(it.line_total || 0).toLocaleString()}</span>
+                      <span>{formatCompanyMoney(it.line_total, user?.country)}</span>
                     </div>
                   ))}
                   <div className="rf-total-row">
                     <span>Total (Inc. Delivery)</span>
-                    <span>Rs. {parseFloat(o.total || 0).toLocaleString()}</span>
+                    <span>{formatCompanyMoney(o.total, user?.country)}</span>
                   </div>
                 </div>
 

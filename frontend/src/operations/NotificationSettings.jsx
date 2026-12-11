@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import { notificationTemplatesApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 
 function ToggleSwitch({ checked, disabled, onChange, label }) {
   return (
@@ -43,12 +45,12 @@ function ToggleSwitch({ checked, disabled, onChange, label }) {
   );
 }
 
-function renderSamplePreview(templateStr, companyName) {
+function renderSamplePreview(templateStr, companyName, country) {
   const sample = {
     customer_name: "Ali Raza",
     order_id: "RA-261124-9A4B",
     company_name: companyName || "Your Business",
-    total_amount: "Rs. 1,450.00",
+    total_amount: formatCompanyMoney(1450, country),
     status: "Confirmed",
     appointment_time: "Tomorrow at 11:00 AM",
     rider_name: "Bilal Ahmed",
@@ -59,6 +61,7 @@ function renderSamplePreview(templateStr, companyName) {
 }
 
 export default function NotificationSettings({ embedded = false }) {
+  const { user } = useAuth();
   const [companyName, setCompanyName] = useState("");
   const [placeholders, setPlaceholders] = useState([]);
   const [templates, setTemplates] = useState([]);
@@ -320,10 +323,10 @@ export default function NotificationSettings({ embedded = false }) {
                       Live Preview (Sample Customer Data)
                     </div>
                     <div style={{ fontSize: 12.5, fontWeight: 700, color: "#1e293b", marginBottom: 6 }}>
-                      Subject: {renderSamplePreview(draft.subject_template, companyName)}
+                      Subject: {renderSamplePreview(draft.subject_template, companyName, user?.country)}
                     </div>
                     <div style={{ fontSize: 13, color: "#334155", whiteSpace: "pre-wrap", lineHeight: 1.45 }}>
-                      {renderSamplePreview(draft.body_template, companyName)}
+                      {renderSamplePreview(draft.body_template, companyName, user?.country)}
                     </div>
                   </div>
 

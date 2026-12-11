@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { retailApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -33,12 +35,11 @@ const SOURCE_LABELS = {
   dashboard: "Dashboard",
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function RetailOrdersPOS({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [orders, setOrders] = useState([]);
   const [products, setProducts] = useState([]);
   const [summary, setSummary] = useState({
@@ -291,7 +292,7 @@ export default function RetailOrdersPOS({ staff = false }) {
           `<tr>
             <td style="padding:4px 0;">${i.item_title}${i.variant_label ? ` <small>(${i.variant_label})</small>` : ""}</td>
             <td style="text-align:center;">${i.quantity}</td>
-            <td style="text-align:right;">Rs. ${Number(i.line_total).toLocaleString()}</td>
+            <td style="text-align:right;">${formatMoney(i.line_total)}</td>
           </tr>`
       )
       .join("");
@@ -311,10 +312,10 @@ export default function RetailOrdersPOS({ staff = false }) {
             <tbody>${itemRows}</tbody>
           </table>
           <div style="border-top:1px dashed #cbd5e1;margin-top:10px;padding-top:8px;display:grid;gap:4px;">
-            <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>Rs. ${Number(order.subtotal).toLocaleString()}</span></div>
-            <div style="display:flex;justify-content:space-between;"><span>Discount</span><span>- Rs. ${Number(order.discount_amount).toLocaleString()}</span></div>
-            <div style="display:flex;justify-content:space-between;"><span>Tax</span><span>Rs. ${Number(order.tax_amount).toLocaleString()}</span></div>
-            <div style="display:flex;justify-content:space-between;font-weight:800;font-size:15px;"><span>Total</span><span>Rs. ${Number(order.total_amount).toLocaleString()}</span></div>
+            <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>${formatMoney(order.subtotal)}</span></div>
+            <div style="display:flex;justify-content:space-between;"><span>Discount</span><span>- ${formatMoney(order.discount_amount)}</span></div>
+            <div style="display:flex;justify-content:space-between;"><span>Tax</span><span>${formatMoney(order.tax_amount)}</span></div>
+            <div style="display:flex;justify-content:space-between;font-weight:800;font-size:15px;"><span>Total</span><span>${formatMoney(order.total_amount)}</span></div>
           </div>
           <p style="text-align:center;margin-top:18px;font-size:11.5px;color:#64748b;">Thank you for shopping with us!</p>
           <script>window.print();</script>
@@ -679,7 +680,7 @@ export default function RetailOrdersPOS({ staff = false }) {
                   <input
                     type="number"
                     min="0"
-                    placeholder="Discount Rs."
+                    placeholder={`Discount ${currLabel}`}
                     value={posForm.discount_amount}
                     onChange={(e) => setPosForm({ ...posForm, discount_amount: e.target.value })}
                     style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5 }}
@@ -738,7 +739,7 @@ export default function RetailOrdersPOS({ staff = false }) {
               min="0"
               max={returnTarget.total_amount}
               required
-              placeholder="Refund Amount (Rs.)"
+              placeholder={`Refund Amount (${currLabel})`}
               value={returnForm.refund_amount}
               onChange={(e) => setReturnForm({ ...returnForm, refund_amount: e.target.value })}
               style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}

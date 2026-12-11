@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { retailApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -31,12 +33,11 @@ const EMPTY_FORM = {
   variants: [],
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function RetailCatalog({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [products, setProducts] = useState([]);
   const [summary, setSummary] = useState({
     total_skus: 0,
@@ -559,7 +560,7 @@ export default function RetailCatalog({ staff = false }) {
                 type="number"
                 min="0"
                 step="1"
-                placeholder="Cost Rs."
+                placeholder={`Cost ${currLabel}`}
                 value={form.cost_price}
                 onChange={(e) => setForm({ ...form, cost_price: e.target.value })}
                 style={{ padding: "9px 10px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}
@@ -569,7 +570,7 @@ export default function RetailCatalog({ staff = false }) {
                 type="number"
                 min="0"
                 step="1"
-                placeholder="Selling Price Rs. *"
+                placeholder={`Selling Price ${currLabel} *`}
                 value={form.selling_price}
                 onChange={(e) => setForm({ ...form, selling_price: e.target.value })}
                 style={{ padding: "9px 10px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}

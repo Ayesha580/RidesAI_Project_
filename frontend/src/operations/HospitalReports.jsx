@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { hospitalApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -18,16 +20,15 @@ const SOURCE_COLORS = {
   web_voice_ai: "#7c3aed",
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 function csvCell(v) {
   return `"${String(v ?? "").replace(/"/g, '""')}"`;
 }
 
 export default function HospitalReports({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [period, setPeriod] = useState("30d");
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -57,29 +58,29 @@ export default function HospitalReports({ staff = false }) {
       ["Hospital Financial & Clinical Analytics Report", `${report.start_date} to ${report.end_date}`],
       [],
       ["Financial Summary", "Value"],
-      ["Gross Billed (Rs.)", fin.gross_billed ?? 0],
-      ["Total Collected (Rs.)", fin.total_collected ?? 0],
-      ["Pending Dues (Rs.)", fin.pending_dues ?? 0],
+      [`Gross Billed (${currLabel})`, fin.gross_billed ?? 0],
+      [`Total Collected (${currLabel})`, fin.total_collected ?? 0],
+      [`Pending Dues (${currLabel})`, fin.pending_dues ?? 0],
       ["Collection Rate (%)", fin.collection_rate_pct ?? 0],
-      ["Average Bill Value (Rs.)", fin.average_bill_value ?? 0],
+      [`Average Bill Value (${currLabel})`, fin.average_bill_value ?? 0],
       ["Total OPD Visits", fin.total_opd_visits ?? 0],
       ["Total IPD Admissions", fin.total_ipd_admissions ?? 0],
       ["Total Lab Orders", fin.total_lab_orders ?? 0],
       [],
       ["Revenue by Category"],
-      ["Category", "Volume", "Billed (Rs.)", "Collected (Rs.)"],
+      ["Category", "Volume", `Billed (${currLabel})`, `Collected (${currLabel})`],
       ...(report.revenue_by_category || []).map((c) => [c.category, c.count, c.billed, c.collected]),
       [],
       ["Department Performance"],
-      ["Department", "OPD Visits", "Completed", "Billed (Rs.)", "Collected (Rs.)"],
+      ["Department", "OPD Visits", "Completed", `Billed (${currLabel})`, `Collected (${currLabel})`],
       ...(report.department_performance || []).map((d) => [d.department_name, d.opd_visits, d.completed_visits, d.billed, d.collected]),
       [],
       ["Doctor Performance"],
-      ["Doctor", "Department", "Visits", "Completed", "Billed (Rs.)", "Collected (Rs.)"],
+      ["Doctor", "Department", "Visits", "Completed", `Billed (${currLabel})`, `Collected (${currLabel})`],
       ...(report.doctor_performance || []).map((d) => [d.full_name, d.department_name, d.total_visits, d.completed_visits, d.billed, d.collected]),
       [],
       ["Daily Revenue Trend"],
-      ["Date", "Billed (Rs.)", "Collected (Rs.)", "OPD", "IPD", "Lab"],
+      ["Date", `Billed (${currLabel})`, `Collected (${currLabel})`, "OPD", "IPD", "Lab"],
       ...(report.daily_trend || []).map((d) => [d.date, d.billed, d.collected, d.opd_count, d.ipd_count, d.lab_count]),
     ];
 

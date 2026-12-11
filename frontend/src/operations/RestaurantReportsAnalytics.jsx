@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { restaurantReportsApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -24,11 +26,6 @@ const CHANNEL_COLORS = {
   "Website Voice AI": "#c026d3",
 };
 
-function formatMoney(val) {
-  const num = Number(val || 0);
-  return `Rs. ${num.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-}
-
 function formatShortDate(iso) {
   if (!iso) return "";
   try {
@@ -45,6 +42,9 @@ function formatShortDate(iso) {
 
 export default function RestaurantReportsAnalytics({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (val) => formatCompanyMoney(val, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
 
   const [tab, setTab] = useState("overview"); // "overview" | "expenses"
   const [range, setRange] = useState("30d");
@@ -978,7 +978,7 @@ export default function RestaurantReportsAnalytics({ staff = false }) {
               </div>
               <div>
                 <label style={{ display: "block", fontSize: 12, fontWeight: 700, color: "#475569", marginBottom: 4 }}>
-                  Amount (Rs.) *
+                  Amount ({currLabel}) *
                 </label>
                 <input
                   required

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { riderApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
 import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 
 export default function RiderDashboard() {
   const { user, signOut } = useAuth();
@@ -500,7 +501,7 @@ export default function RiderDashboard() {
                   {(o.items || []).map((it, idx) => (
                     <div key={idx} style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
                       <span style={{ color: "#1e293b" }}><strong>{it.quantity}x</strong> {it.name}</span>
-                      <span style={{ fontWeight: 600, color: "#475569" }}>Rs. {Number(it.line_total || 0).toFixed(2)}</span>
+                      <span style={{ fontWeight: 600, color: "#475569" }}>{formatCompanyMoney(it.line_total, user?.country)}</span>
                     </div>
                   ))}
                   {o.notes && (
@@ -515,7 +516,7 @@ export default function RiderDashboard() {
                   <span style={{ fontSize: 13, fontWeight: 750, color: "#14532d" }}>
                     💵 Cash to Collect / Total:
                   </span>
-                  <span className="rd-total-amount">Rs. {Number(o.total || 0).toFixed(2)}</span>
+                  <span className="rd-total-amount">{formatCompanyMoney(o.total, user?.country)}</span>
                 </div>
 
                 {/* Action Button */}

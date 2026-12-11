@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { groceryApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -33,12 +35,11 @@ const STATUS_BADGES = {
   cancelled: { bg: "#fef2f2", color: "#b91c1c", label: "Cancelled" },
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function GroceryOrdersPOS({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [orders, setOrders] = useState([]);
   const [products, setProducts] = useState([]);
   const [summary, setSummary] = useState({
@@ -242,7 +243,7 @@ export default function GroceryOrdersPOS({ staff = false }) {
           `<tr>
             <td style="padding:4px 0;">${i.item_name}</td>
             <td style="text-align:center;">${i.quantity} ${i.unit}</td>
-            <td style="text-align:right;">Rs. ${Number(i.line_total).toLocaleString()}</td>
+            <td style="text-align:right;">${formatMoney(i.line_total)}</td>
           </tr>`
       )
       .join("");
@@ -263,10 +264,10 @@ export default function GroceryOrdersPOS({ staff = false }) {
             <tbody>${rows}</tbody>
           </table>
           <div style="border-top:1px dashed #cbd5e1;margin-top:10px;padding-top:8px;display:grid;gap:4px;">
-            <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>Rs. ${Number(order.subtotal).toLocaleString()}</span></div>
-            <div style="display:flex;justify-content:space-between;"><span>Delivery Fee</span><span>Rs. ${Number(order.delivery_fee).toLocaleString()}</span></div>
-            <div style="display:flex;justify-content:space-between;"><span>Discount</span><span>- Rs. ${Number(order.discount_amount).toLocaleString()}</span></div>
-            <div style="display:flex;justify-content:space-between;font-weight:800;font-size:15px;"><span>Total</span><span>Rs. ${Number(order.total_amount).toLocaleString()}</span></div>
+            <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>${formatMoney(order.subtotal)}</span></div>
+            <div style="display:flex;justify-content:space-between;"><span>Delivery Fee</span><span>${formatMoney(order.delivery_fee)}</span></div>
+            <div style="display:flex;justify-content:space-between;"><span>Discount</span><span>- ${formatMoney(order.discount_amount)}</span></div>
+            <div style="display:flex;justify-content:space-between;font-weight:800;font-size:15px;"><span>Total</span><span>${formatMoney(order.total_amount)}</span></div>
           </div>
           <p style="text-align:center;margin-top:18px;font-size:11.5px;color:#64748b;">Thank you for shopping fresh with us!</p>
           <script>window.print();</script>
@@ -618,8 +619,8 @@ export default function GroceryOrdersPOS({ staff = false }) {
                 </div>
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  <input type="number" min="0" placeholder="Delivery Fee Rs." value={posForm.delivery_fee} onChange={(e) => setPosForm({ ...posForm, delivery_fee: e.target.value })} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5 }} />
-                  <input type="number" min="0" placeholder="Discount Rs." value={posForm.discount_amount} onChange={(e) => setPosForm({ ...posForm, discount_amount: e.target.value })} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5 }} />
+                  <input type="number" min="0" placeholder={`Delivery Fee ${currLabel}`} value={posForm.delivery_fee} onChange={(e) => setPosForm({ ...posForm, delivery_fee: e.target.value })} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5 }} />
+                  <input type="number" min="0" placeholder={`Discount ${currLabel}`} value={posForm.discount_amount} onChange={(e) => setPosForm({ ...posForm, discount_amount: e.target.value })} style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 12.5 }} />
                 </div>
 
                 {posForm.order_type !== "pos_walkin" && (

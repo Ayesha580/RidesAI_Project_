@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { groceryApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function GroceryCustomers({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
   const [customers, setCustomers] = useState([]);
   const [summary, setSummary] = useState({ total_customers: 0, total_pending_dues: 0, total_loyalty_points: 0 });
   const [search, setSearch] = useState("");

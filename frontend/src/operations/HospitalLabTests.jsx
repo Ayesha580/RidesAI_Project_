@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { hospitalApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -29,10 +31,6 @@ const FLAG_STYLES = {
   critical: { label: "Critical", bg: "#fef2f2", color: "#b91c1c" },
   pending: { label: "Pending", bg: "#f1f5f9", color: "#64748b" },
 };
-
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
 
 function formatDate(iso) {
   if (!iso) return "—";
@@ -71,6 +69,9 @@ const EMPTY_ORDER = {
 
 export default function HospitalLabTests({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState("orders"); // "orders" | "catalog"
 
@@ -655,7 +656,7 @@ export default function HospitalLabTests({ staff = false }) {
             </select>
             <input required placeholder="Test Name *" value={orderForm.test_name} onChange={(e) => setOrderForm({ ...orderForm, test_name: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-              <input type="number" min="0" step="50" placeholder="Fee (Rs.)" value={orderForm.fee} onChange={(e) => setOrderForm({ ...orderForm, fee: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
+              <input type="number" min="0" step="50" placeholder={`Fee (${currLabel})`} value={orderForm.fee} onChange={(e) => setOrderForm({ ...orderForm, fee: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
               <select value={orderForm.payment_status} onChange={(e) => setOrderForm({ ...orderForm, payment_status: e.target.value })} style={{ padding: "9px 10px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13, background: "#fff" }}>
                 <option value="unpaid">Payment: Unpaid</option>
                 <option value="paid">Payment: Paid</option>
@@ -686,7 +687,7 @@ export default function HospitalLabTests({ staff = false }) {
               <select value={catalogForm.category} onChange={(e) => setCatalogForm({ ...catalogForm, category: e.target.value })} style={{ padding: "9px 10px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13, background: "#fff" }}>
                 {CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
-              <input type="number" min="0" step="50" placeholder="Price (Rs.)" value={catalogForm.price} onChange={(e) => setCatalogForm({ ...catalogForm, price: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
+              <input type="number" min="0" step="50" placeholder={`Price (${currLabel})`} value={catalogForm.price} onChange={(e) => setCatalogForm({ ...catalogForm, price: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
               <input type="number" min="1" placeholder="TAT (hrs)" value={catalogForm.turnaround_hours} onChange={(e) => setCatalogForm({ ...catalogForm, turnaround_hours: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 10 }}>
