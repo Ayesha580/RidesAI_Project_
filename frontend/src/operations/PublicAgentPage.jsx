@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import api from "../api/axiosClient";
 import { useAuth } from "../context/AuthContext";
 import { formatCompanyMoney } from "../constants/currency";
+import { resolveMediaUrl } from "../api/brandingApi";
 
 function resolvePublicCountry(data, fallback = "US") {
   const raw = String(data?.country || data?.company_country || "").trim();
@@ -23,6 +24,21 @@ export default function PublicAgentPage() {
   const [businessName, setBusinessName] = useState("Business Assistant");
   const [businessType, setBusinessType] = useState("restaurant");
   const [companyCountry, setCompanyCountry] = useState(() => user?.country || "US");
+  const [branding, setBranding] = useState({
+    brand_display_name: "",
+    brand_logo_url: "",
+    brand_favicon_url: "",
+    brand_phone: "",
+    brand_address: "",
+    brand_primary_color: "#ff77ff",
+    brand_accent_color: "#c026d3",
+    ai_assistant_name: "",
+    widget_avatar_url: "",
+    widget_welcome_text: "",
+    social_links: {},
+    powered_by_text: "Powered by Rides Technologies",
+    powered_by_locked: true,
+  });
   const [catalog, setCatalog] = useState([]);
   const [serviceAreas, setServiceAreas] = useState([]);
 
@@ -137,6 +153,35 @@ export default function PublicAgentPage() {
     scrollToBottom();
   }, [messages, interimTranscript, voiceState]);
 
+  // Dynamic browser tab title & favicon on public agent page (restores on unmount)
+  useEffect(() => {
+    const prevTitle = document.title;
+    if (businessName && businessName !== "Business Assistant") {
+      document.title = `${businessName} — AI Assistant`;
+    }
+    const targetFavicon = resolveMediaUrl(branding?.brand_favicon_url || branding?.brand_logo_url);
+    let iconLink = document.querySelector("link[rel*='icon']");
+    const prevHref = iconLink ? iconLink.getAttribute("href") : null;
+    let createdLink = false;
+    if (targetFavicon) {
+      if (!iconLink) {
+        iconLink = document.createElement("link");
+        iconLink.setAttribute("rel", "icon");
+        document.head.appendChild(iconLink);
+        createdLink = true;
+      }
+      iconLink.setAttribute("href", targetFavicon);
+    }
+    return () => {
+      document.title = prevTitle;
+      if (createdLink && iconLink) {
+        iconLink.remove();
+      } else if (iconLink && prevHref !== null) {
+        iconLink.setAttribute("href", prevHref);
+      }
+    };
+  }, [businessName, branding?.brand_favicon_url, branding?.brand_logo_url]);
+
   // Load business catalog, info, and hydrate any saved conversation from localStorage
   useEffect(() => {
     let cancelled = false;
@@ -147,7 +192,10 @@ export default function PublicAgentPage() {
         setCatalog(data.items || []);
         setServiceAreas(data.service_areas || []);
         setCompanyCountry(resolvePublicCountry(data, user?.country || "US"));
-        if (data.business) setBusinessName(data.business);
+        if (data.branding) setBranding((prev) => ({ ...prev, ...data.branding }));
+        if (data.branding?.brand_display_name || data.business) {
+          setBusinessName(data.branding?.brand_display_name || data.business);
+        }
         if (data.ai_paused) {
           setAiPaused(true);
         }
@@ -705,112 +753,129 @@ export default function PublicAgentPage() {
           margin: "0 auto",
         }}
       >
-        {/* Top Header Card with Mandatory Branding */}
-        <header
-          style={{
-            background: "#ffffff",
-            border: "1px solid #f0abfc",
-            borderRadius: isEmbed ? "14px" : "20px",
-            padding: isEmbed ? "10px 14px" : "18px 22px",
-            boxShadow: "0 10px 25px -5px rgba(255, 119, 255, 0.12)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-          }}
-        >
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <span
-                style={{
-                  fontSize: "10px",
-                  fontWeight: "700",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.08em",
-                  background: "#fae8ff",
-                  color: "#c026d3",
-                  padding: "3px 8px",
-                  borderRadius: "12px",
-                }}
-              >
-                100% Voice AI
-              </span>
-              <span style={{ fontSize: "12px", color: "#64748b" }}>Live Customer Line</span>
-            </div>
-            {/* Prominent Business Name */}
-            <h1
-              style={{
-                fontSize: isEmbed ? "18px" : "24px",
-                fontWeight: "800",
-                color: "#0f172a",
-                margin: "4px 0 2px 0",
-              }}
-            >
-              {businessName}
-            </h1>
-            {/* Mandatory Subtitle Branding */}
-            <p
-              style={{
-                fontSize: isEmbed ? "11px" : "12px",
-                fontWeight: "600",
-                color: "#a855f7",
-                margin: 0,
-                letterSpacing: "0.02em",
-              }}
-            >
-              Owned by Rides Technologies
-            </p>
-          </div>
-
-          {/* Header Action Buttons: New Chat & Customer Details */}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <button
-              type="button"
-              onClick={handleNewChat}
-              disabled={voiceState === "processing" || hydratingChat}
-              title="Start a fresh voice chat session"
+        {/* Top Header Card with 2-Tier Branding */}
+        {(() => {
+          const brandPrimary = branding?.brand_primary_color || "#ff77ff";
+          const brandAccent = branding?.brand_accent_color || "#c026d3";
+          const headerLogo = resolveMediaUrl(branding?.brand_logo_url || branding?.widget_avatar_url || "");
+          const assistantLabel = branding?.ai_assistant_name || "Live Customer Line";
+          return (
+            <header
               style={{
                 background: "#ffffff",
-                border: "1px solid #f0abfc",
-                borderRadius: "14px",
-                padding: isEmbed ? "6px 10px" : "8px 13px",
-                fontSize: isEmbed ? "11px" : "12px",
-                fontWeight: "600",
-                color: "#a21caf",
-                cursor: voiceState === "processing" || hydratingChat ? "not-allowed" : "pointer",
+                border: `1.5px solid ${brandPrimary}`,
+                borderRadius: isEmbed ? "14px" : "20px",
+                padding: isEmbed ? "10px 14px" : "18px 22px",
+                boxShadow: "0 10px 25px -5px rgba(255, 119, 255, 0.12)",
                 display: "flex",
                 alignItems: "center",
-                gap: "5px",
-                opacity: voiceState === "processing" || hydratingChat ? 0.6 : 1,
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "8px",
               }}
             >
-              <span>✨</span>
-              <span>New Chat</span>
-            </button>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                {headerLogo && (
+                  <img
+                    src={headerLogo}
+                    alt={businessName}
+                    style={{
+                      width: isEmbed ? "36px" : "46px",
+                      height: isEmbed ? "36px" : "46px",
+                      borderRadius: "12px",
+                      objectFit: "cover",
+                      border: `1px solid ${brandPrimary}`,
+                      background: "#ffffff",
+                    }}
+                  />
+                )}
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <span
+                      style={{
+                        fontSize: "10px",
+                        fontWeight: "700",
+                        textTransform: "uppercase",
+                        letterSpacing: "0.08em",
+                        background: `${brandPrimary}22`,
+                        color: brandAccent,
+                        padding: "3px 8px",
+                        borderRadius: "12px",
+                      }}
+                    >
+                      100% Voice AI
+                    </span>
+                    <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>{assistantLabel}</span>
+                  </div>
+                  {/* Prominent Business Name */}
+                  <h1
+                    style={{
+                      fontSize: isEmbed ? "18px" : "24px",
+                      fontWeight: "800",
+                      color: "#0f172a",
+                      margin: "4px 0 2px 0",
+                    }}
+                  >
+                    {businessName}
+                  </h1>
+                  {(branding?.brand_phone || branding?.brand_address) && (
+                    <p style={{ fontSize: "11px", color: "#64748b", margin: "0 0 2px 0" }}>
+                      {[branding?.brand_phone, branding?.brand_address].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
+                </div>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setShowContactModal(true)}
-              style={{
-                background: "#faf5ff",
-                border: "1px solid #e9d5ff",
-                borderRadius: "14px",
-                padding: isEmbed ? "6px 10px" : "8px 14px",
-                fontSize: isEmbed ? "11px" : "12px",
-                fontWeight: "600",
-                color: "#7e22ce",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
-            >
-              <span>👤</span>
-              <span>{customer.name || customer.phone ? `${customer.name || customer.phone}` : "Add Details"}</span>
-            </button>
-          </div>
-        </header>
+              {/* Header Action Buttons: New Chat & Customer Details */}
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={handleNewChat}
+                  disabled={voiceState === "processing" || hydratingChat}
+                  title="Start a fresh voice chat session"
+                  style={{
+                    background: "#ffffff",
+                    border: `1px solid ${brandPrimary}`,
+                    borderRadius: "14px",
+                    padding: isEmbed ? "6px 10px" : "8px 13px",
+                    fontSize: isEmbed ? "11px" : "12px",
+                    fontWeight: "600",
+                    color: brandAccent,
+                    cursor: voiceState === "processing" || hydratingChat ? "not-allowed" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    opacity: voiceState === "processing" || hydratingChat ? 0.6 : 1,
+                  }}
+                >
+                  <span>✨</span>
+                  <span>New Chat</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowContactModal(true)}
+                  style={{
+                    background: `${brandPrimary}14`,
+                    border: `1px solid ${brandPrimary}`,
+                    borderRadius: "14px",
+                    padding: isEmbed ? "6px 10px" : "8px 14px",
+                    fontSize: isEmbed ? "11px" : "12px",
+                    fontWeight: "600",
+                    color: brandAccent,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  <span>👤</span>
+                  <span>{customer.name || customer.phone ? `${customer.name || customer.phone}` : "Add Details"}</span>
+                </button>
+              </div>
+            </header>
+          );
+        })()}
 
         {/* Read-Only Transcript & Cards Feed */}
         <section
@@ -843,20 +908,30 @@ export default function PublicAgentPage() {
                   width: "56px",
                   height: "56px",
                   borderRadius: "28px",
-                  background: "#fae8ff",
+                  background: `${branding?.brand_primary_color || "#ff77ff"}24`,
                   display: "grid",
                   placeItems: "center",
                   fontSize: "26px",
                   margin: "0 auto 12px auto",
+                  overflow: "hidden",
                 }}
               >
-                🎙️
+                {branding?.widget_avatar_url || branding?.brand_logo_url ? (
+                  <img
+                    src={resolveMediaUrl(branding?.widget_avatar_url || branding?.brand_logo_url)}
+                    alt={businessName}
+                    style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                  />
+                ) : (
+                  "🎙️"
+                )}
               </div>
               <h3 style={{ margin: "0 0 6px 0", color: "#1e293b", fontSize: "18px", fontWeight: "700" }}>
-                Welcome to {businessName}
+                {branding?.ai_assistant_name ? `Hi! I'm ${branding.ai_assistant_name}` : `Welcome to ${businessName}`}
               </h3>
               <p style={{ margin: "0 0 16px 0", color: "#64748b", fontSize: "14px", lineHeight: 1.5 }}>
-                Tap the microphone below to speak directly with our AI assistant. You can ask about our menu, prices, doctor timings, or place an order.
+                {branding?.widget_welcome_text ||
+                  "Tap the microphone below to speak directly with our AI assistant. You can ask about our menu, prices, doctor timings, or place an order."}
               </p>
               <div style={{ display: "flex", flexDirection: "column", gap: "8px", alignItems: "center" }}>
                 <span style={{ fontSize: "12px", fontWeight: "600", color: "#a855f7" }}>Try saying:</span>
@@ -1209,12 +1284,12 @@ export default function PublicAgentPage() {
                   aiPaused || monthlyLimitReached
                     ? "#cbd5e1"
                     : voiceState === "listening"
-                    ? "linear-gradient(135deg, #d946ef 0%, #ff77ff 100%)"
+                    ? `linear-gradient(135deg, ${branding?.brand_accent_color || "#d946ef"} 0%, ${branding?.brand_primary_color || "#ff77ff"} 100%)`
                     : voiceState === "speaking"
                     ? "linear-gradient(135deg, #0284c7 0%, #38bdf8 100%)"
                     : voiceState === "processing"
                     ? "#e2e8f0"
-                    : "linear-gradient(135deg, #ff77ff 0%, #ec4899 100%)",
+                    : `linear-gradient(135deg, ${branding?.brand_primary_color || "#ff77ff"} 0%, ${branding?.brand_accent_color || "#ec4899"} 100%)`,
                 border: "4px solid #ffffff",
                 boxShadow:
                   aiPaused || monthlyLimitReached
@@ -1407,10 +1482,33 @@ export default function PublicAgentPage() {
             padding: "8px 0 16px 0",
             fontSize: "12px",
             color: "#64748b",
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
+            alignItems: "center",
           }}
         >
+          {(branding?.social_links?.website || branding?.social_links?.instagram || branding?.social_links?.support) && (
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", justifyContent: "center", fontSize: "11.5px" }}>
+              {branding.social_links.website && (
+                <a href={branding.social_links.website} target="_blank" rel="noreferrer" style={{ color: branding?.brand_accent_color || "#a855f7", fontWeight: 600 }}>
+                  Website
+                </a>
+              )}
+              {branding.social_links.instagram && (
+                <a href={branding.social_links.instagram} target="_blank" rel="noreferrer" style={{ color: branding?.brand_accent_color || "#a855f7", fontWeight: 600 }}>
+                  Instagram
+                </a>
+              )}
+              {branding.social_links.support && (
+                <span style={{ color: "#64748b" }}>Support: {branding.social_links.support}</span>
+              )}
+            </div>
+          )}
           <p style={{ margin: 0 }}>
-            Powered by <strong>Rides AI</strong> · <span style={{ color: "#a855f7", fontWeight: "700" }}>Owned by Rides Technologies</span>
+            <span style={{ color: "#475569", fontWeight: "700" }}>
+              {branding?.powered_by_text || "Powered by Rides Technologies"}
+            </span>
           </p>
         </footer>
       </div>

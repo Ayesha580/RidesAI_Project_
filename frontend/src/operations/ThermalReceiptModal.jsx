@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { dashboardApi } from "../api/operationsApi";
 import { useAuth } from "../context/AuthContext";
 import { getCurrencyLabel } from "../constants/currency";
+import { resolveMediaUrl } from "../api/brandingApi";
 
 export default function ThermalReceiptModal({
   order,
@@ -585,12 +586,20 @@ export default function ThermalReceiptModal({
                 {slipType === "invoice" ? (
                   <>
                     <div className="trm-paper-header">
+                      {biz.logo_url && (
+                        <img
+                          src={resolveMediaUrl(biz.logo_url)}
+                          alt={biz.name || "Logo"}
+                          style={{ maxHeight: 38, maxWidth: 140, objectFit: "contain", marginBottom: 4 }}
+                        />
+                      )}
                       <div className="trm-store-title">{biz.name || "RIDES AI STORE"}</div>
                       <div style={{ fontSize: 10, color: "#64748b", margin: "2px 0 4px", fontWeight: 700 }}>
                         Owned by Rides Technologies
                       </div>
                       {biz.address && <div>{biz.address}</div>}
                       {biz.phone && <div>Tel: {biz.phone}</div>}
+                      {biz.tax_id_label && <div>{biz.tax_id_label}</div>}
                       {biz.header && biz.header !== "Owned by Rides Technologies" && <div>{biz.header}</div>}
                     </div>
 
@@ -676,8 +685,8 @@ export default function ThermalReceiptModal({
 
                     <div className="trm-paper-footer">
                       <div>{biz.footer || "Thank you for ordering!"}</div>
-                      <div style={{ fontSize: 9.5, color: "#94a3b8", marginTop: 4, letterSpacing: "0.5px" }}>
-                        Powered by Rides Technologies
+                      <div style={{ fontSize: 9.5, color: "#475569", marginTop: 4, fontWeight: 700, letterSpacing: "0.4px" }}>
+                        {r?.powered_by_text || biz?.powered_by_text || "Powered by Rides Technologies"}
                       </div>
                     </div>
                   </>

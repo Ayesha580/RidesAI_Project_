@@ -12,6 +12,7 @@ FEATURE_KEYS = (
     "ems_addon",
     "developer_api_keys",
     "developer_api",
+    "custom_branding",
 )
 
 COUNTRY_DEFAULT_FEATURES: Dict[str, Dict[str, bool]] = {
@@ -23,6 +24,7 @@ COUNTRY_DEFAULT_FEATURES: Dict[str, Dict[str, bool]] = {
         "ems_addon": True,
         "developer_api_keys": True,
         "developer_api": True,
+        "custom_branding": True,
     },
     "GB": {
         "integrations_sheets_webhooks": True,
@@ -32,6 +34,7 @@ COUNTRY_DEFAULT_FEATURES: Dict[str, Dict[str, bool]] = {
         "ems_addon": True,
         "developer_api_keys": True,
         "developer_api": True,
+        "custom_branding": True,
     },
     "PK": {
         "integrations_sheets_webhooks": False,
@@ -41,6 +44,7 @@ COUNTRY_DEFAULT_FEATURES: Dict[str, Dict[str, bool]] = {
         "ems_addon": False,
         "developer_api_keys": False,
         "developer_api": False,
+        "custom_branding": False,
     },
 }
 

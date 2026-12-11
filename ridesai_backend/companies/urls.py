@@ -17,6 +17,7 @@ from .business_config import (
     LocationViewSet, HoursViewSet, ServiceAreaViewSet, KnowledgeViewSet,
     DeliveryEligibilityAPIView,
 )
+from .branding_views import CompanyBrandingAPIView, CompanyBrandingUploadAPIView
 
 # Register router endpoints before include(router.urls), otherwise the
 # included URL list is frozen before these endpoints are registered.
@@ -30,4 +31,6 @@ urlpatterns = [
     path("catalog/import/", CatalogImportAPIView.as_view(), name="catalog-import"),
     path("catalog/export/", CatalogExportAPIView.as_view(), name="catalog-export"),
     path("delivery-eligibility/", DeliveryEligibilityAPIView.as_view(), name="delivery-eligibility"),
+    path("branding/", CompanyBrandingAPIView.as_view(), name="company-branding"),
+    path("branding/upload/", CompanyBrandingUploadAPIView.as_view(), name="company-branding-upload"),
 ]

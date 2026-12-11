@@ -17,6 +17,7 @@ const FEATURE_LIST = [
   { key: "zero_wait_dispatch", label: "Zero-Wait Dispatch", desc: "Auto-dispatch & real-time routing" },
   { key: "modular_addons", label: "Modular Add-ons", desc: "Extended vertical modules" },
   { key: "developer_api_keys", label: "Developer API Keys", desc: "Programmatic API & webhook secrets" },
+  { key: "custom_branding", label: "Custom Branding", desc: "Custom brand colors, AI persona, receipt & tax ID" },
 ];
 
 function formatRs(val) {
