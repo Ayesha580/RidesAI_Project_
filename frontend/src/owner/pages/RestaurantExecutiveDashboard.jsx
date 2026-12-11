@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import OwnerLayout from "../components/OwnerLayout";
 import { useAuth } from "../../context/AuthContext";
 import { restaurantDashboardApi } from "../../api/operationsApi";
+import { formatCompanyMoney, getCurrencySymbol } from "../../constants/currency";
 
 const PERIODS = [
   { key: "today", label: "Today" },
@@ -21,11 +22,6 @@ const STATUS_STYLE = {
   cancelled: { bg: "#fef2f2", color: "#b91c1c", border: "#fecaca", label: "Cancelled" },
 };
 
-function fmtCurrency(val) {
-  const num = Number(val || 0);
-  return `Rs. ${num.toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 function fmtShortTime(iso) {
   if (!iso) return "";
   try {
@@ -36,7 +32,7 @@ function fmtShortTime(iso) {
   }
 }
 
-function TrendChart({ trend = [], metric, period }) {
+function TrendChart({ trend = [], metric, period, country }) {
   const [hovered, setHovered] = useState(null);
 
   const W = 680;
@@ -216,7 +212,7 @@ function TrendChart({ trend = [], metric, period }) {
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 14 }}>
             <span style={{ opacity: 0.78 }}>Revenue</span>
-            <strong style={{ fontWeight: 700 }}>{fmtCurrency(activePoint.revenue)}</strong>
+            <strong style={{ fontWeight: 700 }}>{formatCompanyMoney(activePoint.revenue, country)}</strong>
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 14, marginTop: 2 }}>
             <span style={{ opacity: 0.78 }}>Orders</span>
@@ -599,12 +595,12 @@ export default function RestaurantExecutiveDashboard() {
               </span>
             </div>
             <div style={{ fontSize: 27, fontWeight: 800, color: "#211426", letterSpacing: "-0.02em" }}>
-              {loading ? "—" : fmtCurrency(kpis.revenue)}
+              {loading ? "—" : formatCompanyMoney(kpis.revenue, user?.country)}
             </div>
             <div style={{ marginTop: 8, fontSize: 12.5, color: "#7f7288" }}>
               Avg Order Value:{" "}
               <strong style={{ color: "#3d2447" }}>
-                {loading ? "—" : fmtCurrency(kpis.avg_order_value)}
+                {loading ? "—" : formatCompanyMoney(kpis.avg_order_value, user?.country)}
               </strong>
             </div>
           </div>
@@ -768,7 +764,7 @@ export default function RestaurantExecutiveDashboard() {
                     cursor: "pointer",
                   }}
                 >
-                  Revenue (Rs.)
+                  {`Revenue (${getCurrencySymbol(user?.country).trim()})`}
                 </button>
                 <button
                   type="button"
@@ -794,7 +790,7 @@ export default function RestaurantExecutiveDashboard() {
                 Loading chart...
               </div>
             ) : (
-              <TrendChart trend={trend} metric={chartMetric} period={period} />
+              <TrendChart trend={trend} metric={chartMetric} period={period} country={user?.country} />
             )}
           </div>
 
@@ -846,7 +842,7 @@ export default function RestaurantExecutiveDashboard() {
                             {idx + 1}. {item.name}
                           </span>
                           <span style={{ color: "#6f6278", fontSize: 12.5 }}>
-                            <strong style={{ color: "#28192e" }}>{item.quantity}</strong> sold · {fmtCurrency(item.revenue)}
+                            <strong style={{ color: "#28192e" }}>{item.quantity}</strong> sold · {formatCompanyMoney(item.revenue, user?.country)}
                           </span>
                         </div>
                         <div style={{ height: 7, borderRadius: 999, background: "#f4ecf6", overflow: "hidden" }}>
@@ -978,7 +974,7 @@ export default function RestaurantExecutiveDashboard() {
                             {ord.customer_name || "Walk-in Customer"}
                           </td>
                           <td style={{ padding: "11px 6px", fontWeight: 700, color: "#24152a", whiteSpace: "nowrap" }}>
-                            {fmtCurrency(ord.total_amount)}
+                            {formatCompanyMoney(ord.total_amount, user?.country)}
                           </td>
                           <td style={{ padding: "11px 6px", textAlign: "right" }}>
                             <span

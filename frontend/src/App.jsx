@@ -40,6 +40,7 @@ import How from "./pages/Howitworks";
 import Industries from "./pages/Industries";
 import Businesses from "./pages/Businesses";
 import Pricing from "./pages/Plans";
+import AboutPage from "./pages/AboutPage";
 
 import OrdersDashboard from "./operations/OrdersDashboard";
 import RiderDeliveries from "./operations/RiderDeliveries";
@@ -320,6 +321,7 @@ export default function App() {
       <Route path="/industries" element={<Industries />} />
       <Route path="/businesses" element={<Businesses />} />
       <Route path="/pricing" element={<Pricing />} />
+      <Route path="/about" element={<AboutPage />} />
       <Route path="/admin/dashboard" element={<Guard roles={["superadmin"]}><AdminCompanies /></Guard>} />
       <Route path="/superadmin" element={<SuperAdminGuard><SuperAdminDashboard /></SuperAdminGuard>} />
 

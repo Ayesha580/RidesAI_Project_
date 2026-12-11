@@ -26,6 +26,7 @@ export default function Footer() {
           <h4>Explore</h4>
           <a href="/#industries">Industries</a>
           <a href="/#businesses">Our Businesses</a>
+          <Link to="/about">About Us</Link>
         </div>
 
         <div className="lp-footer-column">
