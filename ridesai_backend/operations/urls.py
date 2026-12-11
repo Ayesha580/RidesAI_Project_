@@ -1,4 +1,6 @@
 from django.urls import include, path
+from .api_keys_views import SuperAdminAPIKeyListCreateAPIView, SuperAdminAPIKeyRevokeAPIView
+from .crm_ems_views import OwnerModulesToggleAPIView
 from .views import (OrderCatalogAPIView, OrderListCreateAPIView, OrderStatusAPIView, RiderDeliveryAPIView,
                     DeliveryAssignAPIView, DeliveryListAPIView, DeliveryRiderListAPIView, AgentSettingsAPIView,
                     AgentTogglePauseAPIView, AgentChatAPIView, AgentConversationListAPIView, OrderAssignAPIView,
@@ -162,4 +164,9 @@ urlpatterns = [
     path("grocery/", include("operations.grocery_ops_urls")),
     path("integrations/", include("operations.integrations_urls")),
     path("dispatch/", include("operations.dispatch_urls")),
+    path("modules/", OwnerModulesToggleAPIView.as_view(), name="operations-modules-toggle"),
+    path("crm/", include("operations.crm_urls")),
+    path("ems/", include("operations.ems_urls")),
+    path("superadmin/api-keys/", SuperAdminAPIKeyListCreateAPIView.as_view(), name="superadmin-api-keys-list"),
+    path("superadmin/api-keys/<int:pk>/revoke/", SuperAdminAPIKeyRevokeAPIView.as_view(), name="superadmin-api-keys-revoke"),
 ]

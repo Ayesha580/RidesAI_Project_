@@ -5,6 +5,7 @@ import {
   FiCopy,
   FiEye,
   FiEyeOff,
+  FiKey,
   FiLink2,
   FiPause,
   FiPlay,
@@ -16,6 +17,12 @@ import {
 } from "react-icons/fi";
 import { SiGooglesheets } from "react-icons/si";
 import { errorText } from "../api/axiosClient";
+import {
+  createSuperAdminApiKey,
+  getExternalApiBaseUrl,
+  listSuperAdminApiKeys,
+  revokeSuperAdminApiKey,
+} from "../api/crmEmsApi";
 import {
   createGoogleSheet,
   createWebhook,
@@ -99,6 +106,11 @@ export default function AssistedIntegrationsModal({ company, onClose }) {
     event_types: ["order.created", "order.updated", "customer.upserted"],
   });
 
+  const [apiKeys, setApiKeys] = useState([]);
+  const [showAddKey, setShowAddKey] = useState(false);
+  const [keyForm, setKeyForm] = useState({ name: "POS Partner Bridge", read: true, write: true });
+  const [revealedRawKey, setRevealedRawKey] = useState("");
+
   const notify = useCallback((message, type = "success") => {
     setToast({ message, type });
   }, []);
@@ -113,14 +125,16 @@ export default function AssistedIntegrationsModal({ company, onClose }) {
     if (!companyId) return;
     setLoading(true);
     try {
-      const [sh, wh, lg] = await Promise.all([
+      const [sh, wh, lg, ak] = await Promise.all([
         listGoogleSheets(companyId),
         listWebhooks(companyId),
         listIntegrationLogs({}, companyId),
+        listSuperAdminApiKeys(companyId),
       ]);
       setSheets(sh);
       setWebhooks(wh);
       setLogs(lg);
+      setApiKeys(ak);
     } catch (e) {
       notify(errorText(e), "error");
     } finally {
@@ -267,6 +281,13 @@ export default function AssistedIntegrationsModal({ company, onClose }) {
             >
               <FiRefreshCw size={14} /> Logs <span className="ri-tab-count">{logs.length}</span>
             </button>
+            <button
+              type="button"
+              className={`ri-tab ${tab === "apikeys" ? "active" : ""}`}
+              onClick={() => setTab("apikeys")}
+            >
+              <FiKey size={14} /> Developer API Keys <span className="ri-tab-count">{apiKeys.length}</span>
+            </button>
           </div>
 
           {tab === "sheets" && (
@@ -285,6 +306,15 @@ export default function AssistedIntegrationsModal({ company, onClose }) {
               onClick={() => setShowAddHook((v) => !v)}
             >
               <FiPlus size={13} /> {showAddHook ? "Cancel" : "Add Webhook"}
+            </button>
+          )}
+          {tab === "apikeys" && (
+            <button
+              type="button"
+              className="ri-btn ri-btn-sm ri-btn-primary"
+              onClick={() => setShowAddKey((v) => !v)}
+            >
+              <FiPlus size={13} /> {showAddKey ? "Cancel" : "Generate Key"}
             </button>
           )}
         </div>
@@ -584,6 +614,173 @@ export default function AssistedIntegrationsModal({ company, onClose }) {
               ))}
             </div>
           )
+        ) : tab === "apikeys" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            {revealedRawKey && (
+              <div
+                style={{
+                  background: "#ecfdf3",
+                  border: "1px solid #abefc6",
+                  borderRadius: 12,
+                  padding: "12px 14px",
+                  fontSize: 13,
+                  color: "#067647",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}
+              >
+                <strong>One-Time Developer API Key (Copy now — shown only once):</strong>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <code style={{ background: "#fff", padding: "4px 8px", borderRadius: 6, border: "1px solid #d1fae5" }}>
+                    {revealedRawKey}
+                  </code>
+                  <button
+                    type="button"
+                    className="ri-btn ri-btn-sm"
+                    onClick={() => copyText(revealedRawKey, "API Key")}
+                  >
+                    <FiCopy size={12} /> Copy Key
+                  </button>
+                  <button
+                    type="button"
+                    className="ri-btn ri-btn-sm"
+                    onClick={() =>
+                      copyText(
+                        `curl -H "X-API-Key: ${revealedRawKey}" ${getExternalApiBaseUrl()}/me/`,
+                        "cURL Snippet"
+                      )
+                    }
+                  >
+                    <FiCopy size={12} /> Copy cURL
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showAddKey && (
+              <form
+                className="ri-panel ri-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const scopes = [];
+                  if (keyForm.read) scopes.push("read");
+                  if (keyForm.write) scopes.push("write");
+                  if (!scopes.length) {
+                    notify("Select at least one scope.", "error");
+                    return;
+                  }
+                  try {
+                    const created = await createSuperAdminApiKey(companyId, {
+                      name: keyForm.name,
+                      scopes,
+                    });
+                    setRevealedRawKey(created.raw_key || "");
+                    setShowAddKey(false);
+                    setKeyForm({ name: "POS Partner Bridge", read: true, write: true });
+                    await loadAll();
+                    notify("Developer API Key generated.");
+                  } catch (err) {
+                    notify(errorText(err), "error");
+                  }
+                }}
+              >
+                <div className="ri-field-row">
+                  <div>
+                    <label>Key Label</label>
+                    <input
+                      required
+                      value={keyForm.name}
+                      onChange={(e) => setKeyForm({ ...keyForm, name: e.target.value })}
+                      placeholder="UK POS Bridge"
+                    />
+                  </div>
+                  <div style={{ display: "flex", alignItems: "flex-end", gap: 14, paddingBottom: 8 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={keyForm.read}
+                        onChange={(e) => setKeyForm({ ...keyForm, read: e.target.checked })}
+                      />
+                      <span>read</span>
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={keyForm.write}
+                        onChange={(e) => setKeyForm({ ...keyForm, write: e.target.checked })}
+                      />
+                      <span>write</span>
+                    </label>
+                  </div>
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button type="submit" className="ri-btn ri-btn-sm ri-btn-primary">
+                    Generate Key
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="ri-table-wrap">
+              <table className="ri-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Prefix</th>
+                    <th>Scopes</th>
+                    <th>Status</th>
+                    <th>Last Used</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {apiKeys.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: "center", color: "#77717f" }}>
+                        No Developer API Keys issued for this company.
+                      </td>
+                    </tr>
+                  ) : (
+                    apiKeys.map((k) => (
+                      <tr key={k.id}>
+                        <td><strong>{k.name}</strong></td>
+                        <td><code>{k.key_prefix}...</code></td>
+                        <td>{(k.scopes || []).join(", ")}</td>
+                        <td>
+                          <span className={`ri-pill ${k.is_active ? "success" : "failed"}`}>
+                            {k.is_active ? "Active" : "Revoked"}
+                          </span>
+                        </td>
+                        <td>{fmtTime(k.last_used_at)}</td>
+                        <td>
+                          {k.is_active ? (
+                            <button
+                              type="button"
+                              className="ri-btn ri-btn-sm ri-btn-danger"
+                              onClick={async () => {
+                                try {
+                                  await revokeSuperAdminApiKey(k.id);
+                                  await loadAll();
+                                  notify("API Key revoked.");
+                                } catch (err) {
+                                  notify(errorText(err), "error");
+                                }
+                              }}
+                            >
+                              Revoke
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: 12, color: "#898493" }}>Revoked</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         ) : (
           <div className="ri-table-wrap">
             <table className="ri-table">

@@ -8,7 +8,10 @@ FEATURE_KEYS = (
     "integrations_sheets_webhooks",
     "zero_wait_dispatch",
     "modular_addons",
+    "crm_addon",
+    "ems_addon",
     "developer_api_keys",
+    "developer_api",
 )
 
 COUNTRY_DEFAULT_FEATURES: Dict[str, Dict[str, bool]] = {
@@ -16,19 +19,28 @@ COUNTRY_DEFAULT_FEATURES: Dict[str, Dict[str, bool]] = {
         "integrations_sheets_webhooks": True,
         "zero_wait_dispatch": True,
         "modular_addons": True,
+        "crm_addon": True,
+        "ems_addon": True,
         "developer_api_keys": True,
+        "developer_api": True,
     },
     "GB": {
         "integrations_sheets_webhooks": True,
         "zero_wait_dispatch": True,
         "modular_addons": True,
+        "crm_addon": True,
+        "ems_addon": True,
         "developer_api_keys": True,
+        "developer_api": True,
     },
     "PK": {
         "integrations_sheets_webhooks": False,
         "zero_wait_dispatch": False,
         "modular_addons": False,
+        "crm_addon": False,
+        "ems_addon": False,
         "developer_api_keys": False,
+        "developer_api": False,
     },
 }
 
@@ -52,6 +64,14 @@ def get_company_feature_flags(company: Any) -> Dict[str, bool]:
     flags = dict(COUNTRY_DEFAULT_FEATURES[code])
     overrides = getattr(company, "feature_overrides", None)
     if isinstance(overrides, dict):
+        if "modular_addons" in overrides and overrides["modular_addons"] is not None:
+            mod_val = bool(overrides["modular_addons"])
+            flags["crm_addon"] = mod_val
+            flags["ems_addon"] = mod_val
+        if "developer_api_keys" in overrides and overrides["developer_api_keys"] is not None:
+            flags["developer_api"] = bool(overrides["developer_api_keys"])
+        elif "developer_api" in overrides and overrides["developer_api"] is not None:
+            flags["developer_api_keys"] = bool(overrides["developer_api"])
         for key in FEATURE_KEYS:
             if key in overrides and overrides[key] is not None:
                 flags[key] = bool(overrides[key])

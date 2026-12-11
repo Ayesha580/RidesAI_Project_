@@ -96,6 +96,7 @@ def _business_info(user):
             "country": "US",
             "country_display": "United States",
             "feature_flags": get_company_feature_flags(None),
+            "module_toggles": {"crm_enabled": True, "ems_enabled": True},
         }
     c = user.company
     bt = c.business_type
@@ -106,6 +107,10 @@ def _business_info(user):
         "country": c.country,
         "country_display": c.get_country_display(),
         "feature_flags": get_company_feature_flags(c),
+        "module_toggles": {
+            "crm_enabled": bool(getattr(c, "crm_enabled", True)),
+            "ems_enabled": bool(getattr(c, "ems_enabled", True)),
+        },
         "subscription_status": c.subscription_status,
         "trial_ends_at": c.trial_ends_at,
         "is_manual_override": c.is_manual_override,
