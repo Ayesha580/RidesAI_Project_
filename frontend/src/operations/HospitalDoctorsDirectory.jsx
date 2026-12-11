@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { hospitalApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -22,13 +24,11 @@ const DAYS = [
   { key: "sun", label: "Sun" },
 ];
 
-function formatMoney(val) {
-  const num = Number(val || 0);
-  return `Rs. ${num.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-}
-
 export default function HospitalDoctorsDirectory({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (val) => formatCompanyMoney(val, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
 
   const [doctors, setDoctors] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -573,7 +573,7 @@ export default function HospitalDoctorsDirectory({ staff = false }) {
               <input
                 type="number"
                 min="0"
-                placeholder="Consultation Fee (Rs.)"
+                placeholder={`Consultation Fee (${currLabel})`}
                 value={form.consultation_fee}
                 onChange={(e) => setForm({ ...form, consultation_fee: e.target.value })}
                 style={{ padding: "8px 11px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}
@@ -581,7 +581,7 @@ export default function HospitalDoctorsDirectory({ staff = false }) {
               <input
                 type="number"
                 min="0"
-                placeholder="Follow-up Fee (Rs.)"
+                placeholder={`Follow-up Fee (${currLabel})`}
                 value={form.follow_up_fee}
                 onChange={(e) => setForm({ ...form, follow_up_fee: e.target.value })}
                 style={{ padding: "8px 11px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}

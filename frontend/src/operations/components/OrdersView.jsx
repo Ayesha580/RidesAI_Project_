@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, useRef } from "react";
 import { dashboardApi } from "../../api/operationsApi";
 import { errorText } from "../../api/axiosClient";
 import { useAuth } from "../../context/AuthContext";
+import { formatCompanyMoney } from "../../constants/currency";
 import ThermalReceiptModal from "../ThermalReceiptModal";
 
 const FORWARD_STATUS_MAP = {
@@ -767,7 +768,7 @@ export default function OrdersView() {
                                       }}
                                     >
                                       + {mod.name}
-                                      {Number(mod.price || 0) > 0 ? ` (Rs. ${mod.price})` : ""}
+                                      {Number(mod.price || 0) > 0 ? ` (${formatCompanyMoney(mod.price, user?.country)})` : ""}
                                     </span>
                                   ))}
                                 </div>
@@ -799,7 +800,7 @@ export default function OrdersView() {
                         )}
                       </td>
                       <td>
-                        <strong style={{ fontSize: 14.5, color: "#166534" }}>Rs. {o.total}</strong>
+                        <strong style={{ fontSize: 14.5, color: "#166534" }}>{formatCompanyMoney(o.total, user?.country)}</strong>
                       </td>
                       <td style={{ maxWidth: 220 }}>
                         <span

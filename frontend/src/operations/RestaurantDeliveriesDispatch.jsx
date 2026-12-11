@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { restaurantDeliveryApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -27,11 +29,6 @@ const FILTER_PILLS = [
   { key: "delivered", label: "Delivered" },
 ];
 
-function formatMoney(val) {
-  const num = Number(val || 0);
-  return `Rs. ${num.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-}
-
 function formatTime(iso) {
   if (!iso) return "—";
   try {
@@ -51,6 +48,8 @@ function toWaNumber(raw) {
 
 export default function RestaurantDeliveriesDispatch({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (val) => formatCompanyMoney(val, user?.country);
 
   const [tab, setTab] = useState("dispatch"); // "dispatch" | "cod"
   const [statusFilter, setStatusFilter] = useState("all");

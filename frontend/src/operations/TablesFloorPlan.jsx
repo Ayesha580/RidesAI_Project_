@@ -4,6 +4,8 @@ import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
 import { restaurantFloorApi, tablesApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 
 const SECTIONS = [
   { key: "all", label: "All Sections" },
@@ -22,6 +24,7 @@ const STATUS_META = {
 
 export default function TablesFloorPlan({ staff = false }) {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const Layout = staff ? StaffLayout : OwnerLayout;
 
   const [tables, setTables] = useState([]);
@@ -368,7 +371,7 @@ export default function TablesFloorPlan({ staff = false }) {
                       }}
                     >
                       <div style={{ fontWeight: 800 }}>
-                        🍽️ #{tbl.active_order.reference} · Rs. {Number(tbl.active_order.total || 0).toLocaleString()}
+                        🍽️ #{tbl.active_order.reference} · {formatCompanyMoney(tbl.active_order.total, user?.country)}
                       </div>
                       <div style={{ fontSize: 11.5, opacity: 0.85, marginTop: 2 }}>
                         {tbl.active_order.customer_name} · {tbl.active_order.elapsed_minutes}m elapsed
@@ -463,7 +466,7 @@ export default function TablesFloorPlan({ staff = false }) {
                   Active Dine-In Order: #{selectedTable.active_order.reference}
                 </div>
                 <div style={{ color: "#4b5563", marginTop: 4 }}>
-                  Total: <strong>Rs. {Number(selectedTable.active_order.total || 0).toLocaleString()}</strong> ·{" "}
+                  Total: <strong>{formatCompanyMoney(selectedTable.active_order.total, user?.country)}</strong> ·{" "}
                   {selectedTable.active_order.elapsed_minutes} mins ago
                 </div>
               </div>

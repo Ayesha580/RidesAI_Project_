@@ -1214,6 +1214,7 @@ class ThermalReceiptPrintingTests(TestCase):
         # Company A (SpeedX SP-200U configured)
         self.company_a = Company.objects.create(
             name="Burger Hub",
+            country=Company.COUNTRY_PK,
             phone="+923001234567",
             address="Commercial Area, Block A",
             printer_name="SpeedX SP-200U",
@@ -1382,24 +1383,58 @@ class ThermalReceiptPrintingTests(TestCase):
 
     def test_receipt_uses_company_currency_symbol(self):
         from operations.printing import build_receipt_payload, build_invoice_escpos
-        # Test default Rs.
+        # Test PK default Rs.
         payload = build_receipt_payload(self.order_a, company=self.company_a)
         self.assertEqual(payload["currency_symbol"], "Rs.")
         self.assertEqual(payload["business"]["currency_symbol"], "Rs.")
+        self.assertEqual(payload["totals"]["formatted_total"], "Rs. 28.00")
 
         raw_bytes = build_invoice_escpos(self.order_a, company=self.company_a)
-        decoded = raw_bytes.decode("ascii", errors="replace")
+        decoded = raw_bytes.decode("cp1252", errors="replace")
         self.assertIn("Rs. 28.00", decoded)
         self.assertNotIn("$", decoded)
 
-        # Test customized currency symbol (e.g. AED)
+        # Test UK (GB) overrides legacy "Rs." default to £ cleanly with NO FX conversion
+        self.company_a.country = Company.COUNTRY_GB
+        self.company_a.currency_symbol = "Rs."
+        self.company_a.save()
+        payload_gb = build_receipt_payload(self.order_a, company=self.company_a)
+        self.assertEqual(payload_gb["currency_symbol"], "£")
+        self.assertEqual(payload_gb["totals"]["total"], 28.0)
+        self.assertEqual(payload_gb["totals"]["formatted_total"], "£28.00")
+
+        raw_gb = build_invoice_escpos(self.order_a, company=self.company_a)
+        decoded_gb = raw_gb.decode("cp1252", errors="replace")
+        self.assertIn("£28.00", decoded_gb)
+        self.assertNotIn("Rs.", decoded_gb)
+
+        self.client.force_authenticate(self.owner_a)
+        res_gb = self.client.get(f"/api/dashboard/orders/{self.order_a.id}/receipt/?type=invoice")
+        self.assertEqual(res_gb.status_code, 200)
+        self.assertEqual(res_gb.data["currency_symbol"], "£")
+        self.assertEqual(res_gb.data["receipt"]["currency_symbol"], "£")
+
+        # Test US overrides legacy "Rs." default to $ cleanly with NO FX conversion
+        self.company_a.country = Company.COUNTRY_US
+        self.company_a.currency_symbol = "Rs."
+        self.company_a.save()
+        payload_us = build_receipt_payload(self.order_a, company=self.company_a)
+        self.assertEqual(payload_us["currency_symbol"], "$")
+        self.assertEqual(payload_us["totals"]["formatted_total"], "$28.00")
+
+        raw_us = build_invoice_escpos(self.order_a, company=self.company_a)
+        decoded_us = raw_us.decode("cp1252", errors="replace")
+        self.assertIn("$28.00", decoded_us)
+        self.assertNotIn("Rs.", decoded_us)
+
+        # Test explicit non-legacy custom currency symbol override (e.g. AED)
         self.company_a.currency_symbol = "AED"
         self.company_a.save()
         payload_custom = build_receipt_payload(self.order_a, company=self.company_a)
         self.assertEqual(payload_custom["currency_symbol"], "AED")
 
         raw_custom = build_invoice_escpos(self.order_a, company=self.company_a)
-        decoded_custom = raw_custom.decode("ascii", errors="replace")
+        decoded_custom = raw_custom.decode("cp1252", errors="replace")
         self.assertIn("AED 28.00", decoded_custom)
         self.assertNotIn("Rs.", decoded_custom)
 

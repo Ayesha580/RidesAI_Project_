@@ -5,6 +5,39 @@ Standardizes Order and Company models into structured payloads for 80mm printing
 
 from decimal import Decimal
 
+COUNTRY_CURRENCY_SYMBOLS = {
+    "GB": "£",
+    "US": "$",
+    "PK": "Rs.",
+}
+LEGACY_DEFAULT_SYMBOLS = {"Rs.", "Rs", "PKR"}
+
+
+def get_company_currency_symbol(company) -> str:
+    """
+    Resolve the thermal receipt currency symbol for a tenant based on company.country
+    (GB -> "£", US -> "$", PK -> "Rs."), overriding legacy DB defaults ("Rs.") for
+    non-PK tenants while preserving explicit non-legacy custom overrides (e.g. "AED").
+    """
+    country = str(getattr(company, "country", "") or "US").strip().upper()
+    custom = str(getattr(company, "currency_symbol", "") or "").strip()
+    if country in ("GB", "US"):
+        if not custom or custom in LEGACY_DEFAULT_SYMBOLS:
+            return COUNTRY_CURRENCY_SYMBOLS[country]
+        return custom
+    if country == "PK":
+        return custom or "Rs."
+    return custom or COUNTRY_CURRENCY_SYMBOLS.get(country, "$")
+
+
+def format_receipt_amount(amount, currency_symbol: str) -> str:
+    """Format an already-entered receipt amount with the tenant currency symbol (no FX)."""
+    sym = (currency_symbol or "$").strip()
+    val = float(amount or 0)
+    if sym in ("£", "$", "€"):
+        return f"{sym}{val:.2f}"
+    return f"{sym} {val:.2f}"
+
 
 def build_receipt_payload(order, company=None, slip_type="invoice"):
     """
@@ -16,8 +49,8 @@ def build_receipt_payload(order, company=None, slip_type="invoice"):
     :param slip_type: "invoice" | "kot"
     """
     comp = company or getattr(order, "company", None)
-    
-    currency_symbol = getattr(comp, "currency_symbol", "Rs.") or "Rs."
+
+    currency_symbol = get_company_currency_symbol(comp)
 
     # Format business info
     business_info = {
@@ -67,6 +100,7 @@ def build_receipt_payload(order, company=None, slip_type="invoice"):
             "quantity": qty,
             "unit_price": unit_price,
             "line_total": line_total,
+            "formatted_line_total": format_receipt_amount(line_total, currency_symbol),
         })
         
     subtotal = float(order.subtotal or 0) if isinstance(order.subtotal, Decimal) else float(order.subtotal or 0)
@@ -77,6 +111,9 @@ def build_receipt_payload(order, company=None, slip_type="invoice"):
         "subtotal": subtotal,
         "delivery_fee": delivery_fee,
         "total": total,
+        "formatted_subtotal": format_receipt_amount(subtotal, currency_symbol),
+        "formatted_delivery_fee": format_receipt_amount(delivery_fee, currency_symbol),
+        "formatted_total": format_receipt_amount(total, currency_symbol),
     }
     
     return {

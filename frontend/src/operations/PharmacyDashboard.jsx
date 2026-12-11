@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { pharmacyApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -17,10 +19,6 @@ const STATUS_BADGE = {
   completed: { bg: "#dcfce7", color: "#166534", label: "Completed" },
   cancelled: { bg: "#f3f4f6", color: "#4b5563", label: "Cancelled" },
 };
-
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
 
 function formatTime(iso) {
   if (!iso) return "—";
@@ -38,6 +36,8 @@ function formatTime(iso) {
 
 export default function PharmacyDashboard({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
   const basePrefix = staff ? "/staff/m" : "/owner/m";
   const [summary, setSummary] = useState(null);
   const [recentOrders, setRecentOrders] = useState([]);

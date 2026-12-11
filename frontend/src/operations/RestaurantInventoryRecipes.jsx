@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { operationsApi, restaurantInventoryApi, restaurantSuppliersApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
 
@@ -26,6 +28,8 @@ const WEIGHT_UNIT_KEYWORDS = [
 
 export default function RestaurantInventoryRecipes({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const currLabel = getCurrencyLabel(user?.country);
 
   const [activeTab, setActiveTab] = useState("ingredients"); // "ingredients" | "recipes"
   const [ingredients, setIngredients] = useState([]);
@@ -672,7 +676,7 @@ export default function RestaurantInventoryRecipes({ staff = false }) {
                             <div style={{ fontSize: 12, color: "#7f7288", marginTop: 2 }}>
                               {ing.linked_dishes_count || 0} linked {ing.linked_dishes_count === 1 ? "dish" : "dishes"}
                               {ing.supplier_name ? ` · Supplier: ${ing.supplier_name}` : ""}
-                              {ing.cost_per_unit > 0 ? ` · Rs. ${ing.cost_per_unit}/${ing.unit}` : ""}
+                              {ing.cost_per_unit > 0 ? ` · ${formatCompanyMoney(ing.cost_per_unit, user?.country)}/${ing.unit}` : ""}
                             </div>
                           </td>
                           <td style={{ padding: "13px 16px", fontWeight: 800, fontSize: 14.5, color: "#211426" }}>
@@ -769,7 +773,7 @@ export default function RestaurantInventoryRecipes({ staff = false }) {
                 <option value="">— Select Menu Dish —</option>
                 {dishes.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.name} (Rs. {Number(d.price || 0).toLocaleString()})
+                    {d.name} ({formatCompanyMoney(d.price, user?.country)})
                   </option>
                 ))}
               </select>
@@ -862,7 +866,7 @@ export default function RestaurantInventoryRecipes({ staff = false }) {
                             {unitDisplay}
                             {estCost !== null && (
                               <span style={{ fontWeight: 600, color: "#6b5a75" }}>
-                                · Rs. {estCost.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                                · {formatCompanyMoney(estCost, user?.country)}
                               </span>
                             )}
                           </span>
@@ -1005,7 +1009,7 @@ export default function RestaurantInventoryRecipes({ staff = false }) {
               </label>
 
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5, fontWeight: 600, color: "#4b5563" }}>
-                Cost per {newForm.unit === "l" ? "L" : newForm.unit} (Rs.)
+                Cost per {newForm.unit === "l" ? "L" : newForm.unit} ({currLabel})
                 <input
                   type="number"
                   min="0"
@@ -1062,10 +1066,10 @@ export default function RestaurantInventoryRecipes({ staff = false }) {
                   checked={Boolean(newForm.log_as_expense)}
                   onChange={(e) => setNewForm((p) => ({ ...p, log_as_expense: e.target.checked }))}
                 />
-                Log initial purchase (Rs.{" "}
-                {(Number(newForm.current_stock) * Number(newForm.cost_per_unit)).toLocaleString(
-                  undefined,
-                  { maximumFractionDigits: 0 }
+                Log initial purchase (
+                {formatCompanyMoney(
+                  Number(newForm.current_stock) * Number(newForm.cost_per_unit),
+                  user?.country
                 )}
                 ) as Operating Expense
               </label>
@@ -1150,7 +1154,7 @@ export default function RestaurantInventoryRecipes({ staff = false }) {
                   </select>
                 </label>
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5, fontWeight: 600, color: "#4b5563" }}>
-                  Total Purchase Cost (Rs.) — Optional
+                  Total Purchase Cost ({currLabel}) — Optional
                   <input
                     type="number"
                     min="0"

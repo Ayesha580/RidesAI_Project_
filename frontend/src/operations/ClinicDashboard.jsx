@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
 import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { clinicApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -28,10 +29,6 @@ function todayIso() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export function formatGreetingName(user) {
   const raw = String(user?.first_name || user?.full_name || "").trim();
   if (!raw) return "there";
@@ -48,6 +45,7 @@ export function formatGreetingName(user) {
 export default function ClinicDashboard({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
   const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
   const navigate = useNavigate();
   const basePrefix = staff ? "/staff/m" : "/owner/m";
 

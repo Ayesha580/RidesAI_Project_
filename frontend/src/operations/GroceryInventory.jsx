@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { groceryApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -43,10 +45,6 @@ const EMPTY_FORM = {
   barcode: "",
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 function formatQty(q, unit) {
   const num = Number(q || 0);
   const formatted = Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/\.?0+$/, "");
@@ -55,6 +53,9 @@ function formatQty(q, unit) {
 
 export default function GroceryInventory({ staff = false, defaultAlertFilter = "all" }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [items, setItems] = useState([]);
   const [summary, setSummary] = useState({
     total_items: 0,
@@ -498,7 +499,7 @@ export default function GroceryInventory({ staff = false, defaultAlertFilter = "
                 type="number"
                 min="0"
                 step="1"
-                placeholder="Cost Rs."
+                placeholder={`Cost ${currLabel}`}
                 value={form.cost_price}
                 onChange={(e) => setForm({ ...form, cost_price: e.target.value })}
                 style={{ padding: "9px 10px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}

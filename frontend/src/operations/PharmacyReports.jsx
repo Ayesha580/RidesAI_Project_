@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { pharmacyApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -18,10 +20,6 @@ const SOURCE_COLORS = {
   dashboard: "#0284c7",
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 function csvCell(v) {
   const s = String(v ?? "").replace(/"/g, '""');
   return `"${s}"`;
@@ -29,6 +27,9 @@ function csvCell(v) {
 
 export default function PharmacyReports({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [period, setPeriod] = useState("30d");
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -66,25 +67,25 @@ export default function PharmacyReports({ staff = false }) {
       [],
       ["FINANCIAL SUMMARY"],
       ["Metric", "Value"],
-      ["Gross Revenue (Rs.)", fin.gross_revenue ?? 0],
-      ["Estimated COGS (Rs.)", fin.estimated_cogs ?? 0],
-      ["Estimated Profit (Rs.)", fin.estimated_profit ?? 0],
-      ["Average Order Value (Rs.)", fin.average_order_value ?? 0],
+      [`Gross Revenue (${currLabel})`, fin.gross_revenue ?? 0],
+      [`Estimated COGS (${currLabel})`, fin.estimated_cogs ?? 0],
+      [`Estimated Profit (${currLabel})`, fin.estimated_profit ?? 0],
+      [`Average Order Value (${currLabel})`, fin.average_order_value ?? 0],
       ["Total Orders", fin.total_orders ?? 0],
-      ["Paid Revenue (Rs.)", paidInfo.paid_revenue ?? 0],
-      ["Unpaid / COD Revenue (Rs.)", paidInfo.unpaid_revenue ?? 0],
-      ["30-Day Expiry Risk Value (Rs.)", fin.expiry_risk_value ?? 0],
+      [`Paid Revenue (${currLabel})`, paidInfo.paid_revenue ?? 0],
+      [`Unpaid / COD Revenue (${currLabel})`, paidInfo.unpaid_revenue ?? 0],
+      [`30-Day Expiry Risk Value (${currLabel})`, fin.expiry_risk_value ?? 0],
       [],
       ["SALES BY CATEGORY"],
-      ["Category", "Units Sold", "Revenue (Rs.)"],
+      ["Category", "Units Sold", `Revenue (${currLabel})`],
       ...byCategory.map((c) => [c.label, c.units_sold, c.revenue]),
       [],
       ["TOP 10 SELLING MEDICINES"],
-      ["Medicine", "Category", "Quantity Sold", "Revenue (Rs.)"],
+      ["Medicine", "Category", "Quantity Sold", `Revenue (${currLabel})`],
       ...topMeds.map((m) => [m.medicine_name, m.category, m.quantity_sold, m.revenue]),
       [],
       ["EXPIRY RISK REPORT (NEXT 30 DAYS)"],
-      ["Medicine", "SKU", "Batch #", "Expiry Date", "Days Left", "Qty Available", "Retail Value at Risk (Rs.)"],
+      ["Medicine", "SKU", "Batch #", "Expiry Date", "Days Left", "Qty Available", `Retail Value at Risk (${currLabel})`],
       ...expRisk.map((e) => [
         e.medicine_name,
         e.sku,

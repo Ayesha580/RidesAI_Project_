@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { hospitalApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -40,10 +42,6 @@ function todayISO() {
   return `${y}-${m}-${day}`;
 }
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 function formatTime12h(hhmm) {
   if (!hhmm) return "—";
   const parts = String(hhmm).split(":");
@@ -75,6 +73,9 @@ const EMPTY_FORM = {
 
 export default function HospitalAppointments({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const navigate = useNavigate();
   const [tab, setTab] = useState("queue"); // "queue" | "appointments"
 
@@ -1283,7 +1284,7 @@ export default function HospitalAppointments({ staff = false }) {
                 type="number"
                 min="0"
                 step="50"
-                placeholder="Fee (Rs.)"
+                placeholder={`Fee (${currLabel})`}
                 value={form.consultation_fee}
                 onChange={(e) => setForm({ ...form, consultation_fee: e.target.value })}
                 style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
 import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { retailApi } from "../api/operationsApi";
 import { formatGreetingName } from "./ClinicDashboard";
 
@@ -50,13 +51,10 @@ function shiftISO(isoDate, deltaDays) {
   return `${y}-${m}-${day}`;
 }
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function RetailDashboard({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
   const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
   const basePrefix = staff ? "/staff/m" : "/owner/m";
 
   const [selectedDate, setSelectedDate] = useState(todayISO());

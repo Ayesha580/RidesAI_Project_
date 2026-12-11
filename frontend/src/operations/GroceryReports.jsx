@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { groceryApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -34,16 +36,15 @@ const PAY_META = [
   { key: "credit", label: "Credit / Khata" },
 ];
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 function csvCell(v) {
   return `"${String(v ?? "").replace(/"/g, '""')}"`;
 }
 
 export default function GroceryReports({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [period, setPeriod] = useState("30d");
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -73,29 +74,29 @@ export default function GroceryReports({ staff = false }) {
       ["Grocery Mart Financial & Perishable Analytics", `${report.start_date} to ${report.end_date}`],
       [],
       ["Financial Summary", "Value"],
-      ["Gross Revenue (Rs.)", fin.gross_revenue ?? 0],
-      ["Estimated COGS (Rs.)", fin.estimated_cogs ?? 0],
-      ["Estimated Gross Profit (Rs.)", fin.estimated_gross_profit ?? 0],
-      ["Total Collected (Rs.)", fin.total_collected ?? 0],
-      ["Pending Khata Dues (Rs.)", fin.pending_khata_dues ?? 0],
+      [`Gross Revenue (${currLabel})`, fin.gross_revenue ?? 0],
+      [`Estimated COGS (${currLabel})`, fin.estimated_cogs ?? 0],
+      [`Estimated Gross Profit (${currLabel})`, fin.estimated_gross_profit ?? 0],
+      [`Total Collected (${currLabel})`, fin.total_collected ?? 0],
+      [`Pending Khata Dues (${currLabel})`, fin.pending_khata_dues ?? 0],
       ["Total Orders", fin.total_orders ?? 0],
-      ["Average Basket Value (Rs.)", fin.average_basket_value ?? 0],
-      ["Expiry Risk Value (Rs.)", fin.expiry_risk_value ?? 0],
+      [`Average Basket Value (${currLabel})`, fin.average_basket_value ?? 0],
+      [`Expiry Risk Value (${currLabel})`, fin.expiry_risk_value ?? 0],
       [],
       ["Category Performance"],
-      ["Category", "Qty Sold", "Revenue (Rs.)", "Profit (Rs.)"],
+      ["Category", "Qty Sold", `Revenue (${currLabel})`, `Profit (${currLabel})`],
       ...(report.category_performance || []).map((c) => [c.category_label, c.units_sold, c.revenue, c.profit]),
       [],
       ["Top 10 Selling Items"],
-      ["Item", "Unit", "Qty Sold", "Revenue (Rs.)", "Profit (Rs.)"],
+      ["Item", "Unit", "Qty Sold", `Revenue (${currLabel})`, `Profit (${currLabel})`],
       ...(report.top_selling_items || []).map((p) => [p.item_name, p.unit, p.quantity_sold, p.revenue, p.profit]),
       [],
       ["Perishable Expiry Risk (<= 7 days)"],
-      ["SKU", "Item", "Expiry Date", "Stock", "Unit", "Value at Risk (Rs.)"],
+      ["SKU", "Item", "Expiry Date", "Stock", "Unit", `Value at Risk (${currLabel})`],
       ...(report.expiry_risk_report || []).map((r) => [r.sku, r.name, r.expiry_date, r.stock_qty, r.unit, r.retail_value_at_risk]),
       [],
       ["Daily Trend"],
-      ["Date", "Orders", "Revenue (Rs.)", "Profit (Rs.)"],
+      ["Date", "Orders", `Revenue (${currLabel})`, `Profit (${currLabel})`],
       ...(report.daily_trend || []).map((d) => [d.date, d.orders, d.revenue, d.profit]),
     ];
 

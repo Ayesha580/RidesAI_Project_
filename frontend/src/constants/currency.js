@@ -13,6 +13,10 @@ export function getCurrencySymbol(country) {
   return getCurrencyConfig(country).symbol;
 }
 
+export function getCurrencyLabel(country) {
+  return getCurrencyConfig(country).symbol.trim();
+}
+
 export function formatCompanyMoney(amount, country, options = {}) {
   const cfg = getCurrencyConfig(country);
   const num = Number(amount || 0);

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
 import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
 import { hospitalApi } from "../api/operationsApi";
 import { formatGreetingName } from "./ClinicDashboard";
 
@@ -62,13 +63,10 @@ function shiftISO(isoDate, deltaDays) {
   return `${y}-${m}-${day}`;
 }
 
-function formatMoney(val) {
-  return `Rs. ${Number(val || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function HospitalExecutiveDashboard({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
   const { user } = useAuth();
+  const formatMoney = (val) => formatCompanyMoney(val, user?.country);
   const basePrefix = staff ? "/staff/m" : "/owner/m";
 
   const [selectedDate, setSelectedDate] = useState(todayISO());

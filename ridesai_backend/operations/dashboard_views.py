@@ -32,6 +32,7 @@ from operations.printing import (
     build_invoice_escpos,
     build_kot_escpos,
     dispatch_to_local_printer,
+    get_company_currency_symbol,
 )
 from operations.whatsapp_service import WhatsAppService
 
@@ -835,7 +836,7 @@ class DashboardOrderReceiptAPIView(APIView):
             "slip_type": slip_type,
             "receipt": payload,
             "printer_name": getattr(company, "printer_name", "SpeedX SP-200U") or "SpeedX SP-200U",
-            "currency_symbol": getattr(company, "currency_symbol", "Rs.") or "Rs.",
+            "currency_symbol": payload.get("currency_symbol") or get_company_currency_symbol(company),
             "auto_print_kot": getattr(company, "auto_print_kot", False),
             "auto_print_invoice": getattr(company, "auto_print_invoice", False),
             "print_count": print_count,

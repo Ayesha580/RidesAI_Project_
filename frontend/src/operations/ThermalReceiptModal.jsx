@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { dashboardApi } from "../api/operationsApi";
+import { useAuth } from "../context/AuthContext";
+import { getCurrencyLabel } from "../constants/currency";
 
 export default function ThermalReceiptModal({
   order,
@@ -7,6 +9,7 @@ export default function ThermalReceiptModal({
   autoTriggerPrint = false,
   onClose,
 }) {
+  const { user } = useAuth();
   const [slipType, setSlipType] = useState(initialSlipType);
   const [loading, setLoading] = useState(true);
   const [printingLocal, setPrintingLocal] = useState(false);
@@ -99,7 +102,11 @@ export default function ThermalReceiptModal({
   const ord = r?.order || {};
   const items = r?.items || [];
   const totals = r?.totals;
-  const curr = r?.currency_symbol || biz?.currency_symbol || receiptData?.currency_symbol || "Rs.";
+  const curr = r?.currency_symbol || biz?.currency_symbol || receiptData?.currency_symbol || getCurrencyLabel(user?.country);
+  const fmtReceiptAmt = (val) => {
+    const num = Number(val || 0).toFixed(2);
+    return ["£", "$", "€"].includes(curr) ? `${curr}${num}` : `${curr} ${num}`;
+  };
 
   return (
     <>
@@ -629,7 +636,7 @@ export default function ThermalReceiptModal({
                           <tr key={idx}>
                             <td>{it.name}</td>
                             <td style={{ textAlign: "center" }}>{it.quantity}</td>
-                            <td style={{ textAlign: "right" }}>{curr} {it.line_total.toFixed(2)}</td>
+                            <td style={{ textAlign: "right" }}>{it.formatted_line_total || fmtReceiptAmt(it.line_total)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -642,18 +649,18 @@ export default function ThermalReceiptModal({
                       <>
                         <div className="trm-row">
                           <span>Subtotal:</span>
-                          <span>{curr} {totals.subtotal.toFixed(2)}</span>
+                          <span>{totals.formatted_subtotal || fmtReceiptAmt(totals.subtotal)}</span>
                         </div>
                         {totals.delivery_fee > 0 && (
                           <div className="trm-row">
                             <span>Delivery Fee:</span>
-                            <span>{curr} {totals.delivery_fee.toFixed(2)}</span>
+                            <span>{totals.formatted_delivery_fee || fmtReceiptAmt(totals.delivery_fee)}</span>
                           </div>
                         )}
                         <div className="trm-divider-double" />
                         <div className="trm-row trm-total-row">
                           <span>TOTAL:</span>
-                          <span>{curr} {totals.total.toFixed(2)}</span>
+                          <span>{totals.formatted_total || fmtReceiptAmt(totals.total)}</span>
                         </div>
                         <div className="trm-divider-double" />
                       </>

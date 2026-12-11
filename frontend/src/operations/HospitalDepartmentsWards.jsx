@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { hospitalApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -47,13 +49,11 @@ const BED_STYLES = {
   },
 };
 
-function formatMoney(val) {
-  const num = Number(val || 0);
-  return `Rs. ${num.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-}
-
 export default function HospitalDepartmentsWards({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (val) => formatCompanyMoney(val, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [searchParams] = useSearchParams();
   const [tab, setTab] = useState(
     searchParams.get("tab") === "departments" ? "departments" : "wards"
@@ -930,7 +930,7 @@ export default function HospitalDepartmentsWards({ staff = false }) {
                 type="number"
                 min="0"
                 step="100"
-                placeholder="Daily Bed Rate (Rs.)"
+                placeholder={`Daily Bed Rate (${currLabel})`}
                 value={wardForm.daily_bed_rate}
                 onChange={(e) => setWardForm({ ...wardForm, daily_bed_rate: e.target.value })}
                 style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }}

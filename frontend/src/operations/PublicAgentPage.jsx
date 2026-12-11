@@ -1,13 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import api from "../api/axiosClient";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney } from "../constants/currency";
+
+function resolvePublicCountry(data, fallback = "US") {
+  const raw = String(data?.country || data?.company_country || "").trim();
+  const areaCountry = String((data?.service_areas || [])[0]?.country || "").trim();
+  const pick = raw || areaCountry || fallback || "US";
+  const upper = pick.toUpperCase();
+  if (upper === "GB" || upper === "UK" || upper.includes("UNITED KINGDOM")) return "GB";
+  if (upper === "PK" || upper.includes("PAKISTAN")) return "PK";
+  if (upper === "US" || upper === "USA" || upper.includes("UNITED STATES")) return "US";
+  return upper;
+}
 
 export default function PublicAgentPage() {
   const { publicId } = useParams();
+  const { user } = useAuth();
 
   // Tenant / Business Info
   const [businessName, setBusinessName] = useState("Business Assistant");
   const [businessType, setBusinessType] = useState("restaurant");
+  const [companyCountry, setCompanyCountry] = useState(() => user?.country || "US");
   const [catalog, setCatalog] = useState([]);
   const [serviceAreas, setServiceAreas] = useState([]);
 
@@ -131,6 +146,7 @@ export default function PublicAgentPage() {
         if (cancelled) return;
         setCatalog(data.items || []);
         setServiceAreas(data.service_areas || []);
+        setCompanyCountry(resolvePublicCountry(data, user?.country || "US"));
         if (data.business) setBusinessName(data.business);
         if (data.ai_paused) {
           setAiPaused(true);
@@ -982,7 +998,7 @@ export default function PublicAgentPage() {
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
                           <strong style={{ fontSize: "14px", color: "#0f172a" }}>{item.name}</strong>
                           <span style={{ fontSize: "13px", fontWeight: "700", color: "#c026d3" }}>
-                            Rs. {item.price}
+                            {formatCompanyMoney(item.price, companyCountry)}
                           </span>
                         </div>
                         {item.description && (
@@ -1043,9 +1059,9 @@ export default function PublicAgentPage() {
                     <div style={{ fontSize: "13px", color: "#1e293b", marginTop: "2px" }}>
                       {m.order_summary.order_updated ? "Updated Total: " : "Total Amount: "}
                       <strong>
-                        {String(m.order_summary.total || "").startsWith("Rs.")
+                        {/^(Rs\.|£|\$)/.test(String(m.order_summary.total || "").trim())
                           ? m.order_summary.total
-                          : `Rs. ${m.order_summary.total}`}
+                          : formatCompanyMoney(m.order_summary.total, companyCountry)}
                       </strong>
                     </div>
                   </div>

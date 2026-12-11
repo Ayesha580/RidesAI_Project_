@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { clinicApi, hospitalApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
 
@@ -22,6 +24,8 @@ const LAB_STATUS_COLORS = {
 };
 
 export default function HospitalDashboard({ staff = false, defaultTab = "departments" }) {
+  const { user } = useAuth();
+  const currLabel = getCurrencyLabel(user?.country);
   const [activeTab, setActiveTab] = useState(defaultTab);
   const [summary, setSummary] = useState(null);
   const [departments, setDepartments] = useState([]);
@@ -289,7 +293,7 @@ export default function HospitalDashboard({ staff = false, defaultTab = "departm
               <input placeholder="Patient Name" value={labForm.patient_name} onChange={(e) => setLabForm({ ...labForm, patient_name: e.target.value })} required />
               <input placeholder="Phone (03xx...)" value={labForm.patient_phone} onChange={(e) => setLabForm({ ...labForm, patient_phone: e.target.value })} />
               <input placeholder="Test Name (e.g. CBC, Lipid Profile)" value={labForm.test_name} onChange={(e) => setLabForm({ ...labForm, test_name: e.target.value })} required />
-              <input type="number" min="0" placeholder="Fee (Rs.)" value={labForm.price} onChange={(e) => setLabForm({ ...labForm, price: e.target.value })} />
+              <input type="number" min="0" placeholder={`Fee (${currLabel})`} value={labForm.price} onChange={(e) => setLabForm({ ...labForm, price: e.target.value })} />
               <input placeholder="Time (e.g. 10:00 AM)" value={labForm.scheduled_time} onChange={(e) => setLabForm({ ...labForm, scheduled_time: e.target.value })} />
             </div>
             <button type="submit" className="ad-btn ad-btn-primary" style={{ marginTop: 12 }}>+ Book Lab Test</button>
@@ -308,7 +312,7 @@ export default function HospitalDashboard({ staff = false, defaultTab = "departm
                       <div>
                         <div style={{ fontWeight: 700, fontSize: 14 }}>{b.booking_number} · {b.test_name}</div>
                         <div style={{ fontSize: 12.5, color: "#64748b" }}>
-                          {b.patient_name}{b.patient_phone ? ` (${b.patient_phone})` : ""} · Rs. {b.price} · {b.scheduled_date} {b.scheduled_time}
+                          {b.patient_name}{b.patient_phone ? ` (${b.patient_phone})` : ""} · {formatCompanyMoney(b.price, user?.country)} · {b.scheduled_date} {b.scheduled_time}
                         </div>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -343,7 +347,7 @@ export default function HospitalDashboard({ staff = false, defaultTab = "departm
                 <div key={d.id} style={{ border: "1px solid #f1f5f9", borderRadius: 12, padding: 12 }}>
                   <div style={{ fontWeight: 700 }}>{d.name}</div>
                   <div style={{ fontSize: 12.5, color: "#64748b" }}>{d.specialty}{d.qualification ? ` · ${d.qualification}` : ""}</div>
-                  <div style={{ fontSize: 12, color: "#7e22ce", marginTop: 4 }}>Rs. {d.consultation_fee} · {d.available_days} ({d.available_hours})</div>
+                  <div style={{ fontSize: 12, color: "#7e22ce", marginTop: 4 }}>{formatCompanyMoney(d.consultation_fee, user?.country)} · {d.available_days} ({d.available_hours})</div>
                 </div>
               ))}
             </div>

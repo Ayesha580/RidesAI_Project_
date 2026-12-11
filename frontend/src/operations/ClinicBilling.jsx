@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { clinicApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -19,12 +21,11 @@ const PAY_BADGE = {
   unpaid: { bg: "#fee2e2", color: "#991b1b", label: "Unpaid" },
 };
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 export default function ClinicBilling({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [invoices, setInvoices] = useState([]);
@@ -591,7 +592,7 @@ export default function ClinicBilling({ staff = false }) {
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 8 }}>
                 <div>
-                  <label style={labelStyle}>Discount (Rs.)</label>
+                  <label style={labelStyle}>Discount ({currLabel})</label>
                   <input
                     type="number"
                     min="0"
@@ -613,7 +614,7 @@ export default function ClinicBilling({ staff = false }) {
                   </select>
                 </div>
                 <div>
-                  <label style={labelStyle}>Amount Paid (Rs.)</label>
+                  <label style={labelStyle}>Amount Paid ({currLabel})</label>
                   <input
                     type="number"
                     min="0"

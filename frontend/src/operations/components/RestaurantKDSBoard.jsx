@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { dashboardApi, restaurantKdsApi } from "../../api/operationsApi";
 import { errorText } from "../../api/axiosClient";
+import { useAuth } from "../../context/AuthContext";
+import { formatCompanyMoney } from "../../constants/currency";
 
 const STATIONS = [
   { key: "all", label: "All Stations", icon: "🍽️" },
@@ -48,6 +50,7 @@ function getBumpAction(ticket) {
 }
 
 export default function RestaurantKDSBoard({ refreshTrigger = 0 }) {
+  const { user } = useAuth();
   const [station, setStation] = useState("all");
   const [tickets, setTickets] = useState([]);
   const [stationCounts, setStationCounts] = useState({});
@@ -474,7 +477,7 @@ export default function RestaurantKDSBoard({ refreshTrigger = 0 }) {
                               }}
                             >
                               + {mod.name}
-                              {Number(mod.price || 0) > 0 ? ` (+Rs. ${mod.price})` : ""}
+                              {Number(mod.price || 0) > 0 ? ` (+${formatCompanyMoney(mod.price, user?.country)})` : ""}
                             </span>
                           ))}
                         </div>

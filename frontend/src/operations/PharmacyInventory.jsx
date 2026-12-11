@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { pharmacyApi } from "../api/operationsApi";
 
 const ACCENT = "#ff77ff";
@@ -25,10 +27,6 @@ const FILTER_PILLS = [
   { key: "expiring_soon", label: "Expiring Soon" },
 ];
 
-function formatMoney(v) {
-  return `Rs. ${Number(v || 0).toLocaleString("en-PK", { maximumFractionDigits: 0 })}`;
-}
-
 const EMPTY_MED_FORM = {
   brand_name: "",
   generic_name: "",
@@ -52,6 +50,9 @@ const EMPTY_BATCH_FORM = {
 
 export default function PharmacyInventory({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
+  const formatMoney = (v) => formatCompanyMoney(v, user?.country);
+  const currLabel = getCurrencyLabel(user?.country);
 
   const [medicines, setMedicines] = useState([]);
   const [summary, setSummary] = useState({
@@ -521,7 +522,7 @@ export default function PharmacyInventory({ staff = false }) {
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr 1fr", gap: 10 }}>
               <input placeholder="Manufacturer (e.g. GSK)" value={medForm.manufacturer} onChange={(e) => setMedForm({ ...medForm, manufacturer: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
-              <input type="number" min="0" step="1" placeholder="Unit Price (Rs.)" value={medForm.unit_price} onChange={(e) => setMedForm({ ...medForm, unit_price: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
+              <input type="number" min="0" step="1" placeholder={`Unit Price (${currLabel})`} value={medForm.unit_price} onChange={(e) => setMedForm({ ...medForm, unit_price: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
               <input type="number" min="0" placeholder="Reorder Level" value={medForm.reorder_level} onChange={(e) => setMedForm({ ...medForm, reorder_level: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
             </div>
             <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600 }}>
@@ -549,8 +550,8 @@ export default function PharmacyInventory({ staff = false }) {
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
               <input required type="number" min="1" placeholder="Quantity *" value={batchForm.quantity_available} onChange={(e) => setBatchForm({ ...batchForm, quantity_available: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
-              <input type="number" min="0" step="1" placeholder="Cost (Rs.)" value={batchForm.cost_price} onChange={(e) => setBatchForm({ ...batchForm, cost_price: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
-              <input type="number" min="0" step="1" placeholder="Retail (Rs.)" value={batchForm.retail_price} onChange={(e) => setBatchForm({ ...batchForm, retail_price: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
+              <input type="number" min="0" step="1" placeholder={`Cost (${currLabel})`} value={batchForm.cost_price} onChange={(e) => setBatchForm({ ...batchForm, cost_price: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
+              <input type="number" min="0" step="1" placeholder={`Retail (${currLabel})`} value={batchForm.retail_price} onChange={(e) => setBatchForm({ ...batchForm, retail_price: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
             </div>
             <input placeholder="Supplier / Distributor Name" value={batchForm.supplier_name} onChange={(e) => setBatchForm({ ...batchForm, supplier_name: e.target.value })} style={{ padding: "9px 12px", borderRadius: 9, border: "1px solid #cbd5e1", fontSize: 13 }} />
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
+import { formatCompanyMoney, getCurrencyLabel } from "../constants/currency";
 import { clinicApi } from "../api/operationsApi";
 import { errorText } from "../api/axiosClient";
 
@@ -227,6 +229,8 @@ const css = `
 `;
 
 export default function ClinicDoctors({ staff = false }) {
+  const { user } = useAuth();
+  const currLabel = getCurrencyLabel(user?.country);
   const [doctors, setDoctors] = useState([]);
   const [summary, setSummary] = useState({ total_doctors: 0, active_doctors: 0, specialties_count: 0 });
   const [loading, setLoading] = useState(true);
@@ -394,7 +398,7 @@ export default function ClinicDoctors({ staff = false }) {
 
                 <div className="dr-card-fee">
                   <span>Fee:</span>
-                  <strong>Rs. {doc.consultation_fee}</strong>
+                  <strong>{formatCompanyMoney(doc.consultation_fee, user?.country)}</strong>
                 </div>
 
                 <div className="dr-card-timings">
@@ -465,7 +469,7 @@ export default function ClinicDoctors({ staff = false }) {
               </div>
 
               <div className="dr-form-group">
-                <label>Consultation Fee (Rs.)</label>
+                <label>Consultation Fee ({currLabel})</label>
                 <input
                   type="number"
                   min="0"
