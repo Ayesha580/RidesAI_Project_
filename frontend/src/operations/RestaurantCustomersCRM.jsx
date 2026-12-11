@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import OwnerLayout from "../owner/components/OwnerLayout";
 import StaffLayout from "../staff/components/StaffLayout";
+import { useAuth } from "../context/AuthContext";
 import { restaurantCustomersApi } from "../api/operationsApi";
+import { formatCompanyMoney, getCurrencySymbol } from "../constants/currency";
 
 const ACCENT = "#ff77ff";
 
@@ -20,11 +22,6 @@ const FILTER_PILLS = [
   { key: "at_risk", label: "⚠️ At-Risk" },
 ];
 
-function formatMoney(val) {
-  const num = Number(val || 0);
-  return `Rs. ${num.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-}
-
 function formatDate(iso) {
   if (!iso) return "—";
   try {
@@ -40,6 +37,7 @@ function formatDate(iso) {
 
 export default function RestaurantCustomersCRM({ staff = false }) {
   const Layout = staff ? StaffLayout : OwnerLayout;
+  const { user } = useAuth();
 
   const [segment, setSegment] = useState("all");
   const [search, setSearch] = useState("");
@@ -166,7 +164,7 @@ export default function RestaurantCustomersCRM({ staff = false }) {
     {
       label: "VIP Guests",
       value: kpis.vip_count,
-      sub: "5+ orders, Rs. 5k+, or VIP tag",
+      sub: `5+ orders, ${getCurrencySymbol(user?.country)}5k+, or VIP tag`,
       accent: "#c026d3",
       highlight: kpis.vip_count > 0,
     },
@@ -184,14 +182,14 @@ export default function RestaurantCustomersCRM({ staff = false }) {
     },
     {
       label: "Avg Lifetime Spend",
-      value: formatMoney(kpis.avg_lifetime_value),
+      value: formatCompanyMoney(kpis.avg_lifetime_value, user?.country),
       sub: "Average spend per guest",
       accent: "#059669",
     },
   ];
 
   return (
-    <Layout title="Customers CRM">
+    <Layout title="Guest History & Retention">
       <div style={{ maxWidth: 1280, margin: "0 auto", padding: "8px 4px 36px" }}>
         {/* Header Bar */}
         <div
@@ -206,7 +204,7 @@ export default function RestaurantCustomersCRM({ staff = false }) {
         >
           <div>
             <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800, color: "#0f172a" }}>
-              Customers CRM &amp; Guest Retention
+              Guest History &amp; Retention
             </h2>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#64748b" }}>
               Automated guest segmentation, lifetime spend, and dietary preferences synced live with your WhatsApp AI Agent.
@@ -442,9 +440,9 @@ export default function RestaurantCustomersCRM({ staff = false }) {
                           )}
                         </td>
                         <td style={{ padding: "13px 14px", fontWeight: 800 }}>
-                          {formatMoney(g.total_spend)}
+                          {formatCompanyMoney(g.total_spend, user?.country)}
                           <div style={{ fontSize: 11, fontWeight: 500, color: "#64748b" }}>
-                            Avg {formatMoney(g.avg_order_value)}
+                            Avg {formatCompanyMoney(g.avg_order_value, user?.country)}
                           </div>
                         </td>
                         <td style={{ padding: "13px 14px", color: "#334155", fontWeight: 600 }}>
@@ -583,7 +581,7 @@ export default function RestaurantCustomersCRM({ staff = false }) {
                         Lifetime Spend
                       </div>
                       <div style={{ fontSize: 18, fontWeight: 800, color: "#0f172a" }}>
-                        {formatMoney(detail.total_spend)}
+                        {formatCompanyMoney(detail.total_spend, user?.country)}
                       </div>
                     </div>
                     <div
@@ -782,7 +780,7 @@ export default function RestaurantCustomersCRM({ staff = false }) {
                                 #{o.order_number}
                               </span>
                               <span style={{ fontWeight: 800, fontSize: 13, color: "#0f172a" }}>
-                                {formatMoney(o.total)}
+                                {formatCompanyMoney(o.total, user?.country)}
                               </span>
                             </div>
                             <div style={{ fontSize: 11, color: "#64748b", marginBottom: 4 }}>

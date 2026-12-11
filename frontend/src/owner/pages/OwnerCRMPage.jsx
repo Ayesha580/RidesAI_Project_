@@ -14,6 +14,7 @@ import {
   upsertCRMProfile,
 } from "../../api/crmEmsApi";
 import "../../styles/crmEms.css";
+import { formatCompanyMoney } from "../../constants/currency";
 
 const SEGMENTS = [
   { key: "all", label: "All Customers" },
@@ -22,23 +23,6 @@ const SEGMENTS = [
   { key: "at_risk", label: "At Risk" },
   { key: "regular", label: "Regular" },
 ];
-
-const CURRENCY_BY_COUNTRY = {
-  GB: { symbol: "£", decimals: 2 },
-  US: { symbol: "$", decimals: 2 },
-  PK: { symbol: "Rs. ", decimals: 0 },
-};
-
-function formatMoney(amount, country) {
-  const code = String(country || "US").trim().toUpperCase();
-  const cfg = CURRENCY_BY_COUNTRY[code] || CURRENCY_BY_COUNTRY.US;
-  const num = Number(amount || 0);
-  const formatted = num.toLocaleString(undefined, {
-    minimumFractionDigits: cfg.decimals,
-    maximumFractionDigits: cfg.decimals,
-  });
-  return `${cfg.symbol}${formatted}`;
-}
 
 export default function OwnerCRMPage() {
   const { user } = useAuth();
@@ -368,7 +352,7 @@ export default function OwnerCRMPage() {
                             <td>
                               {p.orders_count ?? 0} {p.orders_count === 1 ? "order" : "orders"}
                               <div style={{ fontSize: 11.5, color: "#7c7587" }}>
-                                {formatMoney(p.total_spend ?? p.total_spent ?? 0, user?.country)}
+                                {formatCompanyMoney(p.total_spend ?? p.total_spent ?? 0, user?.country)}
                               </div>
                               {p.last_order_at && (
                                 <div style={{ fontSize: 11, color: "#9c94a6" }}>

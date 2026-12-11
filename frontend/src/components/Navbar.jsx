@@ -33,6 +33,7 @@ export default function Navbar() {
           <a href="/industries" onClick={close}>Industries</a>
           <a href="/businesses" onClick={close}>Our businesses</a>
           <a href="/pricing" onClick={close}>Pricing</a>
+          <a href="/about" onClick={close}>About Us</a>
 
           <div className="lp-actions-mobile">{actions}</div>
         </nav>
