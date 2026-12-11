@@ -1,7 +1,7 @@
 
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { FiSend, FiShare2 } from "react-icons/fi";
+import { FiClock, FiSend, FiShare2, FiUsers } from "react-icons/fi";
 import { useAuth } from "../../context/AuthContext";
 import { moduleIcon } from "../../constants/modules";
 import OwnerSidebar from "./OwnerSidebar";
@@ -137,6 +137,14 @@ export default function OwnerLayout({ title, subtitle, action, locked = false, c
             : []),
           ...(user?.is_superuser || user?.feature_flags?.zero_wait_dispatch
             ? [{ to: "/owner/dispatch", icon: <FiSend size={16} />, label: "Dispatch Board" }]
+            : []),
+          ...(user?.is_superuser ||
+          (user?.feature_flags?.crm_addon && (user?.module_toggles?.crm_enabled ?? true))
+            ? [{ to: "/owner/crm", icon: <FiUsers size={16} />, label: "CRM" }]
+            : []),
+          ...(user?.is_superuser ||
+          (user?.feature_flags?.ems_addon && (user?.module_toggles?.ems_enabled ?? true))
+            ? [{ to: "/owner/ems", icon: <FiClock size={16} />, label: "EMS & Shifts" }]
             : []),
         ],
       },

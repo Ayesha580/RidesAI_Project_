@@ -6,8 +6,9 @@ import BillingTab from "./settings/BillingTab";
 import WhatsAppConnectCard from "./settings/WhatsAppConnectCard";
 import NotificationSettings from "../../operations/NotificationSettings";
 import PrivacyComplianceSettings from "../../operations/PrivacyComplianceSettings";
+import ModulesTab from "./settings/ModulesTab";
 
-const TABS = [
+const BASE_TABS = [
   { id: "profile", icon: "👤", label: "Profile" },
   { id: "whatsapp", icon: "💬", label: "WhatsApp AI" },
   { id: "notifications", icon: "🔔", label: "Notifications" },
@@ -99,6 +100,20 @@ export default function OwnerSettings() {
   if (!user) return null;
   if (user.role !== "owner") return <Navigate to="/" replace />;
 
+  const showModulesTab = Boolean(
+    user.is_superuser ||
+      user.feature_flags?.modular_addons ||
+      user.feature_flags?.crm_addon ||
+      user.feature_flags?.ems_addon
+  );
+  const TABS = showModulesTab
+    ? [
+        ...BASE_TABS.slice(0, 4),
+        { id: "modules", icon: "🧩", label: "Modular Add-Ons" },
+        BASE_TABS[4],
+      ]
+    : BASE_TABS;
+
   const wanted = params.get("tab");
   const tab = TABS.some((t) => t.id === wanted) ? wanted : "profile";
   const locked = user.access_state === "suspended";
@@ -133,6 +148,7 @@ export default function OwnerSettings() {
       )}
       {tab === "notifications" && <NotificationSettings embedded />}
       {tab === "privacy" && <PrivacyComplianceSettings embedded />}
+      {tab === "modules" && showModulesTab && <ModulesTab />}
       {tab === "billing" && <BillingTab suspended={locked} />}
     </OwnerLayout>
   );

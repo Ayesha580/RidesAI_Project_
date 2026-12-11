@@ -3670,3 +3670,227 @@ class DispatchTicket(models.Model):
     def __str__(self):
         return f"{self.ticket_code} ({self.source_department} -> {self.target_department} | {self.status})"
 
+
+class CustomerCRMProfile(models.Model):
+    """
+    Modular CRM Add-On profile linked to a Company (and optionally an operations Customer),
+    tracking VIP segmentation, custom tags, internal notes, and contact recency.
+    """
+
+    SEGMENT_REGULAR = "regular"
+    SEGMENT_VIP = "vip"
+    SEGMENT_WHOLESALE = "wholesale"
+    SEGMENT_AT_RISK = "at_risk"
+    SEGMENT_CHOICES = [
+        (SEGMENT_REGULAR, "Regular"),
+        (SEGMENT_VIP, "VIP"),
+        (SEGMENT_WHOLESALE, "Wholesale"),
+        (SEGMENT_AT_RISK, "At Risk"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="crm_profiles",
+        db_index=True,
+    )
+    customer = models.ForeignKey(
+        "operations.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="crm_profiles",
+    )
+    customer_name = models.CharField(max_length=160, blank=True, default="")
+    customer_phone = models.CharField(max_length=40, db_index=True)
+    customer_email = models.EmailField(blank=True, default="")
+    segment = models.CharField(
+        max_length=24,
+        choices=SEGMENT_CHOICES,
+        default=SEGMENT_REGULAR,
+        db_index=True,
+    )
+    tags = models.JSONField(default=list, blank=True)
+    internal_notes = models.TextField(blank=True, default="")
+    last_contacted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-updated_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "customer_phone"],
+                name="uniq_crm_profile_phone_per_company",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["company", "segment"], name="op_crm_comp_seg_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.customer_name or self.customer_phone} [{self.segment}]"
+
+
+class CustomerFollowUp(models.Model):
+    """
+    CRM follow-up reminders & tasks linked to a customer / CRM profile.
+    """
+
+    STATUS_PENDING = "pending"
+    STATUS_COMPLETED = "completed"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_CANCELLED, "Cancelled"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="crm_followups",
+        db_index=True,
+    )
+    customer = models.ForeignKey(
+        "operations.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="crm_followups",
+    )
+    crm_profile = models.ForeignKey(
+        "operations.CustomerCRMProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="followups",
+    )
+    customer_name = models.CharField(max_length=160, blank=True, default="")
+    customer_phone = models.CharField(max_length=40, blank=True, default="", db_index=True)
+    title = models.CharField(max_length=200)
+    notes = models.TextField(blank=True, default="")
+    due_at = models.DateTimeField(db_index=True)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_PENDING,
+        db_index=True,
+    )
+    assigned_to = models.CharField(max_length=120, blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_crm_followups",
+    )
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("status", "due_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "status", "due_at"], name="op_fu_comp_st_due_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.title} ({self.status})"
+
+
+class StaffShift(models.Model):
+    """
+    Modular EMS Staff Shift Roster & Check-In/Out attendance record.
+    """
+
+    STATUS_SCHEDULED = "scheduled"
+    STATUS_ACTIVE = "active"
+    STATUS_COMPLETED = "completed"
+    STATUS_MISSED = "missed"
+    STATUS_CHOICES = [
+        (STATUS_SCHEDULED, "Scheduled"),
+        (STATUS_ACTIVE, "Active"),
+        (STATUS_COMPLETED, "Completed"),
+        (STATUS_MISSED, "Missed"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="staff_shifts",
+        db_index=True,
+    )
+    staff_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="ems_shifts",
+    )
+    staff_name = models.CharField(max_length=150)
+    department = models.CharField(max_length=64, default="counter", db_index=True)
+    role_label = models.CharField(max_length=80, blank=True, default="")
+    shift_date = models.DateField(db_index=True)
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_SCHEDULED,
+        db_index=True,
+    )
+    checked_in_at = models.DateTimeField(null=True, blank=True)
+    checked_out_at = models.DateTimeField(null=True, blank=True)
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-shift_date", "start_time", "-id")
+        indexes = [
+            models.Index(fields=["company", "shift_date", "status"], name="op_shf_comp_dt_st_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.staff_name} ({self.department} {self.shift_date} | {self.status})"
+
+
+class DeveloperAPIKey(models.Model):
+    """
+    SuperAdmin-issued scoped Developer API Key for two-way client software integrations.
+    Stores ONLY the SHA-256 hash of `rk_live_...` tokens; raw keys are never persisted.
+    """
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="developer_api_keys",
+        db_index=True,
+    )
+    name = models.CharField(max_length=120)
+    key_prefix = models.CharField(max_length=20, db_index=True)
+    key_hash = models.CharField(max_length=64, unique=True, db_index=True)
+    scopes = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="issued_developer_api_keys",
+    )
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "is_active"], name="op_apikey_comp_act_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.key_prefix}... | {'active' if self.is_active else 'revoked'})"
+
+

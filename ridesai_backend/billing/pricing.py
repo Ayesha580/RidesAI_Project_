@@ -135,6 +135,7 @@ EXPANSION_INCLUDED_FEATURES: List[str] = [
     "Google Sheets Live Auto-Sync",
     "Multi-Department POS/ERP Webhooks",
     "Zero-Wait Cross-Department Dispatch & Voice Order Edit",
+    "Modular CRM & EMS Add-Ons (VIP Tags, Follow-Ups, Staff Shifts & Analytics)",
     "Assisted Custom Software Integration Setup (included in fixed plan, configured by Rides AI team)",
 ]
 

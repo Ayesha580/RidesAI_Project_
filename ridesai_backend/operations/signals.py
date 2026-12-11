@@ -563,7 +563,7 @@ def sync_dispatch_ticket_to_integrations(sender, instance, created, **kwargs):
         )
         if not fresh:
             return None
-        total_amt = float(fresh.order.total or 0) if fresh.order else 0.0
+        total_amt = float(fresh.order.total or 0) if fresh.order else "—"
         src = fresh.source_department or "counter"
         tgt = fresh.target_department or "dispatch"
         summary = fresh.items_summary or f"Dispatch {src.title()} -> {tgt.title()}"

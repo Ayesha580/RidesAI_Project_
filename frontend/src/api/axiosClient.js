@@ -58,12 +58,19 @@ axiosClient.interceptors.response.use(
   }
 );
 
-export function errorText(err) {
+export function errorText(err, fallback = "Something went wrong.") {
+  const status = err?.response?.status;
   const d = err?.response?.data;
-  if (!d) return err?.message || "Something went wrong.";
-  if (typeof d === "string") return d;
-  if (d.error) return d.error;
-  if (d.detail) return d.detail;
+  if (!d) return err?.message || fallback;
+  if (typeof d === "string") {
+    const trimmed = d.trim();
+    if (/^<!doctype\b|^<html\b|<head\b|<body\b/i.test(trimmed) || trimmed.startsWith("<")) {
+      return status ? `Request failed (${status}). Please try again.` : fallback;
+    }
+    return trimmed.length > 220 ? `${trimmed.slice(0, 220)}...` : trimmed;
+  }
+  if (d.error) return String(d.error);
+  if (d.detail) return String(d.detail);
   return Object.entries(d)
     .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" ") : v}`)
     .join(" | ");
