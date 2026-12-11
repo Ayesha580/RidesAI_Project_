@@ -2,6 +2,7 @@ import { Navigate, useSearchParams } from "react-router-dom";
 import OwnerLayout from "../components/OwnerLayout";
 import { useAuth } from "../../context/AuthContext";
 import ProfileTab from "./settings/ProfileTab";
+import BrandingTab from "./settings/BrandingTab";
 import BillingTab from "./settings/BillingTab";
 import WhatsAppConnectCard from "./settings/WhatsAppConnectCard";
 import NotificationSettings from "../../operations/NotificationSettings";
@@ -10,6 +11,7 @@ import ModulesTab from "./settings/ModulesTab";
 
 const BASE_TABS = [
   { id: "profile", icon: "👤", label: "Profile" },
+  { id: "branding", icon: "🎨", label: "Branding" },
   { id: "whatsapp", icon: "💬", label: "WhatsApp AI" },
   { id: "notifications", icon: "🔔", label: "Notifications" },
   { id: "privacy", icon: "🛡️", label: "Privacy & Data" },
@@ -108,9 +110,9 @@ export default function OwnerSettings() {
   );
   const TABS = showModulesTab
     ? [
-        ...BASE_TABS.slice(0, 4),
+        ...BASE_TABS.slice(0, 5),
         { id: "modules", icon: "🧩", label: "Modular Add-Ons" },
-        BASE_TABS[4],
+        BASE_TABS[5],
       ]
     : BASE_TABS;
 
@@ -141,6 +143,7 @@ export default function OwnerSettings() {
       </div>
 
       {tab === "profile" && <ProfileTab />}
+      {tab === "branding" && <BrandingTab />}
       {tab === "whatsapp" && (
         <div style={{ maxWidth: 720 }}>
           <WhatsAppConnectCard />

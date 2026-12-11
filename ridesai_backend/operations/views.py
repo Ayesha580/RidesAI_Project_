@@ -1022,6 +1022,7 @@ class PublicAgentCatalogAPIView(APIView):
 
     def get(self, request, public_id):
         from django.utils import timezone
+        from companies.branding import serialize_company_branding
         from companies.models import Company, ServiceArea
         from billing.services import get_access_state, check_company_monthly_limit
         from operations.whatsapp_agent import get_effective_service_areas, get_category_agent_config
@@ -1095,8 +1096,11 @@ class PublicAgentCatalogAPIView(APIView):
                     "radius_km": None,
                     "delivery_fee": "0.00",
                 })
+        branding = serialize_company_branding(company, request=request)
         return Response({
-            "business": company.name,
+            "business": branding["brand_display_name"],
+            "country": company.country,
+            "branding": branding,
             "items": result,
             "service_areas": areas,
             "can_order": "create_order" in (company.agent_allowed_actions or []),
@@ -1754,8 +1758,10 @@ class PublicAgentWidgetScriptAPIView(APIView):
     authentication_classes = []
 
     def get(self, request, public_id):
+        import json as _json
         import uuid as _uuid
         from django.http import Http404
+        from companies.branding import POWERED_BY_TEXT, serialize_company_branding
         from companies.models import Company
         try:
             parsed_uuid = _uuid.UUID(str(public_id))
@@ -1763,17 +1769,28 @@ class PublicAgentWidgetScriptAPIView(APIView):
             raise Http404("Invalid widget public_id")
         company = get_object_or_404(Company, agent_public_id=parsed_uuid)
 
+        branding = serialize_company_branding(company, request=request)
         frontend_url = os.environ.get("FRONTEND_URL") or getattr(settings, "FRONTEND_URL", None) or getattr(settings, "SITE_URL", "http://localhost:5173")
         frontend_url = frontend_url.rstrip("/")
         iframe_url = f"{frontend_url}/agent/{company.agent_public_id}?embed=1"
-        safe_biz_name = (company.name or "Store").replace("\\", "\\\\").replace('"', '\\"').replace("'", "\\'")
+        biz_name_js = _json.dumps(branding["brand_display_name"] or company.name or "Store")
+        assistant_name_js = _json.dumps(branding.get("ai_assistant_name") or (branding["brand_display_name"] or company.name or "AI"))
+        primary_color_js = _json.dumps(branding.get("brand_primary_color") or "#ff77ff")
+        accent_color_js = _json.dumps(branding.get("brand_accent_color") or "#c026d3")
+        avatar_url_js = _json.dumps(branding.get("widget_avatar_url") or branding.get("brand_logo_url") or "")
+        powered_by_js = _json.dumps(POWERED_BY_TEXT)
 
         js_content = f"""(function() {{
     if (window.__RIDES_AI_WIDGET_LOADED__) return;
     window.__RIDES_AI_WIDGET_LOADED__ = true;
 
-    var iframeUrl = "{iframe_url}";
-    var bizName = "{safe_biz_name}";
+    var iframeUrl = {_json.dumps(iframe_url)};
+    var bizName = {biz_name_js};
+    var assistantLabel = {assistant_name_js};
+    var primaryColor = {primary_color_js};
+    var accentColor = {accent_color_js};
+    var avatarUrl = {avatar_url_js};
+    var poweredByText = {powered_by_js};
 
     var container = document.createElement("div");
     container.id = "rides-ai-widget-root";
@@ -1781,28 +1798,46 @@ class PublicAgentWidgetScriptAPIView(APIView):
 
     var tooltip = document.createElement("div");
     tooltip.id = "rides-ai-widget-tooltip";
-    tooltip.innerHTML = '<span>Talk to ' + bizName + ' AI 🎤</span>';
-    tooltip.style.cssText = "position:absolute;bottom:70px;right:0;background:#ffffff;color:#1e293b;padding:8px 14px;border-radius:20px;box-shadow:0 4px 16px rgba(0,0,0,0.12);border:1px solid #ff77ff;font-size:13px;font-weight:600;white-space:nowrap;pointer-events:none;transition:all 0.3s ease;opacity:1;transform:translateY(0);display:flex;align-items:center;gap:6px;";
+    var tooltipSpan = document.createElement("span");
+    tooltipSpan.textContent = "Talk to " + assistantLabel + " 🎤";
+    tooltip.appendChild(tooltipSpan);
+    tooltip.style.cssText = "position:absolute;bottom:70px;right:0;background:#ffffff;color:#1e293b;padding:8px 14px;border-radius:20px;box-shadow:0 4px 16px rgba(0,0,0,0.12);border:1px solid " + primaryColor + ";font-size:13px;font-weight:600;white-space:nowrap;pointer-events:none;transition:all 0.3s ease;opacity:1;transform:translateY(0);display:flex;align-items:center;gap:6px;";
 
     var btn = document.createElement("button");
     btn.id = "rides-ai-widget-btn";
     btn.setAttribute("aria-label", "Open " + bizName + " Voice Assistant");
     btn.innerHTML = '<span id="rides-ai-icon-mic" style="font-size:26px;line-height:1;">🎤</span><span id="rides-ai-icon-close" style="font-size:24px;line-height:1;display:none;color:#ffffff;">✕</span>';
-    btn.style.cssText = "width:60px;height:60px;border-radius:50%;background:#ff77ff;border:none;box-shadow:0 6px 20px rgba(255,119,255,0.45);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:transform 0.2s cubic-bezier(0.34,1.56,0.64,1),box-shadow 0.2s;outline:none;";
+    btn.style.cssText = "width:60px;height:60px;border-radius:50%;background:" + primaryColor + ";border:none;box-shadow:0 6px 20px rgba(15,23,42,0.22);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:transform 0.2s cubic-bezier(0.34,1.56,0.64,1),box-shadow 0.2s;outline:none;";
     btn.onmouseenter = function() {{ btn.style.transform = "scale(1.08)"; }};
     btn.onmouseleave = function() {{ btn.style.transform = "scale(1)"; }};
 
     var popup = document.createElement("div");
     popup.id = "rides-ai-widget-popup";
-    popup.style.cssText = "display:none;position:absolute;bottom:75px;right:0;width:380px;height:600px;max-width:calc(100vw - 32px);max-height:calc(100vh - 100px);background:#ffffff;border-radius:20px;box-shadow:0 12px 40px rgba(0,0,0,0.18);border:1px solid rgba(255,119,255,0.3);overflow:hidden;flex-direction:column;transition:opacity 0.25s ease,transform 0.25s ease;transform:translateY(10px);opacity:0;";
+    popup.style.cssText = "display:none;position:absolute;bottom:75px;right:0;width:380px;height:600px;max-width:calc(100vw - 32px);max-height:calc(100vh - 100px);background:#ffffff;border-radius:20px;box-shadow:0 12px 40px rgba(0,0,0,0.18);border:1px solid " + primaryColor + ";overflow:hidden;flex-direction:column;transition:opacity 0.25s ease,transform 0.25s ease;transform:translateY(10px);opacity:0;";
 
     var styleTag = document.createElement("style");
     styleTag.textContent = "@media (max-width: 480px) {{ #rides-ai-widget-popup {{ width: 100vw !important; height: 92vh !important; max-width: 100vw !important; max-height: 92vh !important; bottom: 0 !important; right: 0 !important; border-radius: 20px 20px 0 0 !important; position: fixed !important; }} #rides-ai-widget-root {{ bottom: 16px !important; right: 16px !important; }} }}";
     document.head.appendChild(styleTag);
 
     var header = document.createElement("div");
-    header.style.cssText = "height:48px;background:linear-gradient(135deg,#ff77ff 0%,#ff55bb 100%);color:#ffffff;display:flex;align-items:center;justify-content:space-between;padding:0 16px;box-shadow:0 2px 8px rgba(0,0,0,0.06);";
-    header.innerHTML = '<div style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;"><span>🎤</span><span>' + bizName + '</span></div>';
+    header.style.cssText = "height:48px;background:linear-gradient(135deg," + primaryColor + " 0%," + accentColor + " 100%);color:#ffffff;display:flex;align-items:center;justify-content:space-between;padding:0 16px;box-shadow:0 2px 8px rgba(0,0,0,0.06);";
+    var headerLeft = document.createElement("div");
+    headerLeft.style.cssText = "display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;";
+    if (avatarUrl) {{
+        var avImg = document.createElement("img");
+        avImg.src = avatarUrl;
+        avImg.alt = bizName;
+        avImg.style.cssText = "width:24px;height:24px;border-radius:50%;object-fit:cover;background:#fff;";
+        headerLeft.appendChild(avImg);
+    }} else {{
+        var micEmoji = document.createElement("span");
+        micEmoji.textContent = "🎤";
+        headerLeft.appendChild(micEmoji);
+    }}
+    var headerTitle = document.createElement("span");
+    headerTitle.textContent = bizName;
+    headerLeft.appendChild(headerTitle);
+    header.appendChild(headerLeft);
 
     var closeHeaderBtn = document.createElement("button");
     closeHeaderBtn.innerHTML = "✕";
@@ -1813,10 +1848,15 @@ class PublicAgentWidgetScriptAPIView(APIView):
     var iframe = document.createElement("iframe");
     iframe.src = iframeUrl;
     iframe.allow = "microphone; autoplay";
-    iframe.style.cssText = "width:100%;height:calc(100% - 48px);border:none;background:#fafafa;";
+    iframe.style.cssText = "width:100%;height:calc(100% - 72px);border:none;background:#fafafa;";
+
+    var poweredBar = document.createElement("div");
+    poweredBar.textContent = poweredByText;
+    poweredBar.style.cssText = "height:24px;display:flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;color:#64748b;background:#ffffff;border-top:1px solid #f1f5f9;letter-spacing:0.02em;";
 
     popup.appendChild(header);
     popup.appendChild(iframe);
+    popup.appendChild(poweredBar);
 
     container.appendChild(tooltip);
     container.appendChild(popup);
@@ -1846,7 +1886,7 @@ class PublicAgentWidgetScriptAPIView(APIView):
             }}, 250);
             if (micIcon) micIcon.style.display = "block";
             if (closeIcon) closeIcon.style.display = "none";
-            btn.style.background = "#ff77ff";
+            btn.style.background = primaryColor;
         }}
     }}
 

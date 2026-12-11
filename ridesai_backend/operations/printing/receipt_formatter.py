@@ -5,6 +5,8 @@ Standardizes Order and Company models into structured payloads for 80mm printing
 
 from decimal import Decimal
 
+from companies.branding import POWERED_BY_TEXT, serialize_company_branding
+
 COUNTRY_CURRENCY_SYMBOLS = {
     "GB": "£",
     "US": "$",
@@ -51,15 +53,20 @@ def build_receipt_payload(order, company=None, slip_type="invoice"):
     comp = company or getattr(order, "company", None)
 
     currency_symbol = get_company_currency_symbol(comp)
+    branding = serialize_company_branding(comp)
 
-    # Format business info
+    # Format business info (2-tier branding aware + permanently locked Powered by Rides Technologies)
     business_info = {
-        "name": getattr(comp, "name", "Rides AI Store") if comp else "Rides AI Store",
+        "name": branding["brand_display_name"],
         "branding": "Owned by Rides Technologies",
-        "phone": getattr(comp, "phone", "") or getattr(comp, "agent_support_phone", "") or "",
-        "address": getattr(comp, "address", "") or "",
-        "header": getattr(comp, "receipt_header", "") or "Owned by Rides Technologies",
-        "footer": getattr(comp, "receipt_footer", "") or "Thank you for your order! Powered by Rides Technologies",
+        "powered_by_text": POWERED_BY_TEXT,
+        "powered_by_locked": True,
+        "logo_url": branding["brand_logo_url"],
+        "phone": branding["brand_phone"],
+        "address": branding["brand_address"],
+        "tax_id_label": branding["tax_id_label"],
+        "header": branding["receipt_header"] or "Owned by Rides Technologies",
+        "footer": branding["receipt_footer"] or f"Thank you for your order! {POWERED_BY_TEXT}",
         "printer_name": getattr(comp, "printer_name", "SpeedX SP-200U") if comp else "SpeedX SP-200U",
         "currency_symbol": currency_symbol,
         "auto_print_kot": getattr(comp, "auto_print_kot", False) if comp else False,
@@ -120,6 +127,8 @@ def build_receipt_payload(order, company=None, slip_type="invoice"):
         "slip_type": slip_type,
         "slip_title": "TAX INVOICE / RECEIPT" if slip_type == "invoice" else "KITCHEN ORDER TICKET (KOT)",
         "currency_symbol": currency_symbol,
+        "powered_by_text": POWERED_BY_TEXT,
+        "powered_by_locked": True,
         "business": business_info,
         "order": order_info,
         "items": items_list,

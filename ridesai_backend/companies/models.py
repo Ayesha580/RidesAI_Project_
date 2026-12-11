@@ -159,6 +159,18 @@ class Company(models.Model):
     currency_symbol = models.CharField(max_length=12, blank=True, default="Rs.")
     auto_print_kot = models.BooleanField(default=False)
     auto_print_invoice = models.BooleanField(default=False)
+
+    # 2-Tier Custom Branding (Basic Identity: all countries; Full Custom Branding: UK/USA)
+    brand_display_name = models.CharField(max_length=200, blank=True, default="")
+    brand_logo_url = models.CharField(max_length=1000, blank=True, default="")
+    brand_favicon_url = models.CharField(max_length=1000, blank=True, default="")
+    brand_primary_color = models.CharField(max_length=20, blank=True, default="#ff77ff")
+    brand_accent_color = models.CharField(max_length=20, blank=True, default="#c026d3")
+    ai_assistant_name = models.CharField(max_length=120, blank=True, default="")
+    widget_avatar_url = models.CharField(max_length=1000, blank=True, default="")
+    widget_welcome_text = models.CharField(max_length=280, blank=True, default="")
+    tax_id_label = models.CharField(max_length=120, blank=True, default="")
+    social_links = models.JSONField(default=dict, blank=True)
     auto_dispatch_enabled = models.BooleanField(
         default=True,
         help_text="When True, automatically assigns new delivery orders to the available rider with the fewest active and daily deliveries.",

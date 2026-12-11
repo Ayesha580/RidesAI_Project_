@@ -95,6 +95,8 @@ def build_invoice_escpos(order, company=None) -> bytes:
             buf.extend(_encode_text(line) + LINE_FEED)
     if biz["phone"]:
         buf.extend(_encode_text(f"Phone: {biz['phone']}") + LINE_FEED)
+    if biz.get("tax_id_label"):
+        buf.extend(_encode_text(biz["tax_id_label"]) + LINE_FEED)
     if biz["header"]:
         buf.extend(_encode_text(biz["header"]) + LINE_FEED)
 
@@ -152,11 +154,15 @@ def build_invoice_escpos(order, company=None) -> bytes:
             buf.extend(_encode_text(f"  * {note_line}") + LINE_FEED)
         buf.extend(_encode_text("-" * WIDTH_80MM) + LINE_FEED)
 
-    # 7. Footer
+    # 7. Footer (permanently preserves "Powered by Rides Technologies")
     buf.extend(ALIGN_CENTER)
-    if biz["footer"]:
-        for foot_line in textwrap.wrap(biz["footer"], width=WIDTH_80MM):
+    footer_text = biz.get("footer") or ""
+    if footer_text:
+        for foot_line in textwrap.wrap(footer_text, width=WIDTH_80MM):
             buf.extend(_encode_text(foot_line) + LINE_FEED)
+    powered_by = biz.get("powered_by_text") or "Powered by Rides Technologies"
+    if powered_by.lower() not in footer_text.lower():
+        buf.extend(_encode_text(powered_by) + LINE_FEED)
 
     # Feed & Cut
     buf.extend(LINE_FEED * 4)
