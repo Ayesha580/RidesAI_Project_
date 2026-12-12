@@ -27,10 +27,12 @@ router.register("service-areas", ServiceAreaViewSet, basename="business-service-
 router.register("knowledge", KnowledgeViewSet, basename="business-knowledge")
 
 urlpatterns = [
-    path("", include(router.urls)),
+    path("branding/upload/", CompanyBrandingUploadAPIView.as_view(), name="company-branding-upload"),
+    path("branding/upload", CompanyBrandingUploadAPIView.as_view()),
+    path("branding/", CompanyBrandingAPIView.as_view(), name="company-branding"),
+    path("branding", CompanyBrandingAPIView.as_view()),
     path("catalog/import/", CatalogImportAPIView.as_view(), name="catalog-import"),
     path("catalog/export/", CatalogExportAPIView.as_view(), name="catalog-export"),
     path("delivery-eligibility/", DeliveryEligibilityAPIView.as_view(), name="delivery-eligibility"),
-    path("branding/", CompanyBrandingAPIView.as_view(), name="company-branding"),
-    path("branding/upload/", CompanyBrandingUploadAPIView.as_view(), name="company-branding-upload"),
+    path("", include(router.urls)),
 ]
