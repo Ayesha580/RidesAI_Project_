@@ -44,6 +44,7 @@ export default function SuperAdminDashboard() {
   // Region & Features Modal + Assisted Setup Modal
   const [featureModalCompany, setFeatureModalCompany] = useState(null);
   const [featureCountry, setFeatureCountry] = useState("US");
+  const [featureIsLargeClient, setFeatureIsLargeClient] = useState(false);
   const [featureOverrides, setFeatureOverrides] = useState({});
   const [featureSaving, setFeatureSaving] = useState(false);
   const [assistedCompany, setAssistedCompany] = useState(null);
@@ -98,6 +99,7 @@ export default function SuperAdminDashboard() {
   const openFeatureModal = (comp) => {
     setFeatureModalCompany(comp);
     setFeatureCountry(comp.country || "US");
+    setFeatureIsLargeClient(Boolean(comp.is_large_client));
     setFeatureOverrides({ ...(comp.feature_overrides || {}) });
   };
 
@@ -130,6 +132,7 @@ export default function SuperAdminDashboard() {
       });
       await superAdminApi.updateCompanyFeatures(featureModalCompany.id, {
         country: featureCountry,
+        is_large_client: featureCountry === "PK" ? false : featureIsLargeClient,
         feature_overrides: payloadOverrides,
       });
       setNotice(`Updated region & feature flags for ${featureModalCompany.name}.`);
@@ -389,7 +392,24 @@ export default function SuperAdminDashboard() {
                       return (
                       <tr key={c.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                         <td style={{ padding: "11px 8px" }}>
-                          <div style={{ fontWeight: 700, color: "#0f172a" }}>{c.name}</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <span style={{ fontWeight: 700, color: "#0f172a" }}>{c.name}</span>
+                            {c.feature_flags?.enterprise_copilot && (
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  fontWeight: 750,
+                                  padding: "2px 8px",
+                                  borderRadius: 999,
+                                  background: "#fdf4ff",
+                                  color: "#86198f",
+                                  border: "1px solid #f0abfc",
+                                }}
+                              >
+                                Enterprise Copilot
+                              </span>
+                            )}
+                          </div>
                           <div style={{ fontSize: 11.5, color: "#64748b" }}>{c.owner_email || "No owner email"}</div>
                         </td>
                         <td style={{ padding: "11px 8px" }}>
@@ -553,12 +573,63 @@ export default function SuperAdminDashboard() {
                 <select
                   className="ri-select"
                   value={featureCountry}
-                  onChange={(e) => setFeatureCountry(e.target.value)}
+                  onChange={(e) => {
+                    const nextCountry = e.target.value;
+                    setFeatureCountry(nextCountry);
+                    if (nextCountry === "PK") {
+                      setFeatureIsLargeClient(false);
+                    }
+                  }}
                 >
                   <option value="US">United States (USA — Add-ons Enabled)</option>
                   <option value="GB">United Kingdom (UK — Add-ons Enabled)</option>
                   <option value="PK">Pakistan (Core Features Default)</option>
                 </select>
+              </div>
+
+              <div
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: 12,
+                  border: `1px solid ${featureCountry === "PK" ? "#fde68a" : "#f0abfc"}`,
+                  background: featureCountry === "PK" ? "#fffbeb" : "#fdf4ff",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 750, fontSize: 13.5, color: "#292331" }}>
+                    Large Client — Enterprise Copilot
+                  </div>
+                  <div style={{ fontSize: 12, color: featureCountry === "PK" ? "#92400e" : "#6b21a8", lineHeight: 1.45 }}>
+                    {featureCountry === "PK"
+                      ? "Blocked for Pakistan (PK) tenants. Enterprise Copilot is strictly limited to UK & USA Large Clients."
+                      : "Unlocks private Document Vault RAG, Grounded Research, Proactive Insights & Guarded Actions."}
+                  </div>
+                </div>
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 8,
+                    fontWeight: 700,
+                    fontSize: 12.5,
+                    color: featureCountry === "PK" ? "#94a3b8" : "#86198f",
+                    cursor: featureCountry === "PK" ? "not-allowed" : "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={featureCountry === "PK"}
+                    checked={featureCountry !== "PK" && featureIsLargeClient}
+                    onChange={(e) => setFeatureIsLargeClient(e.target.checked)}
+                    style={{ width: 16, height: 16, accentColor: "#d946ef" }}
+                  />
+                  {featureCountry === "PK" ? "Blocked (PK)" : featureIsLargeClient ? "Enabled" : "Off"}
+                </label>
               </div>
 
               <div>

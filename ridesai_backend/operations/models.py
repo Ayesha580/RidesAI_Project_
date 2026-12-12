@@ -1,3 +1,5 @@
+import os
+import re
 import secrets
 import uuid
 from decimal import Decimal
@@ -3892,5 +3894,246 @@ class DeveloperAPIKey(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.key_prefix}... | {'active' if self.is_active else 'revoked'})"
+
+
+def _enterprise_doc_upload_to(instance, filename):
+    base = os.path.basename(str(filename or "document.txt"))
+    safe_base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("_") or "document"
+    cid = getattr(instance, "company_id", None) or "shared"
+    return f"enterprise_docs/{cid}/{uuid.uuid4().hex}_{safe_base}"
+
+
+class EnterpriseDocument(models.Model):
+    """
+    Strictly tenant-scoped Enterprise Document Vault asset (UK/USA Large Clients only).
+    Supports .pdf, .docx, .csv, and .txt files stored under MEDIA_ROOT/enterprise_docs/<company_id>/.
+    """
+
+    CATEGORY_SOP = "sop"
+    CATEGORY_CONTRACT = "contract"
+    CATEGORY_FINANCIAL = "financial"
+    CATEGORY_CATALOG = "catalog"
+    CATEGORY_POLICY = "policy"
+    CATEGORY_OTHER = "other"
+    CATEGORY_CHOICES = [
+        (CATEGORY_SOP, "SOP / Operations Manual"),
+        (CATEGORY_CONTRACT, "Contract / SLA"),
+        (CATEGORY_FINANCIAL, "Financial / Pricing Sheet"),
+        (CATEGORY_CATALOG, "Catalog / Inventory Spec"),
+        (CATEGORY_POLICY, "Company Policy / Compliance"),
+        (CATEGORY_OTHER, "Other"),
+    ]
+
+    STATUS_READY = "ready"
+    STATUS_FAILED = "failed"
+    STATUS_CHOICES = [
+        (STATUS_READY, "Ready"),
+        (STATUS_FAILED, "Failed"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="enterprise_documents",
+        db_index=True,
+    )
+    title = models.CharField(max_length=220)
+    category = models.CharField(
+        max_length=32,
+        choices=CATEGORY_CHOICES,
+        default=CATEGORY_OTHER,
+        db_index=True,
+    )
+    file = models.FileField(upload_to=_enterprise_doc_upload_to)
+    file_type = models.CharField(max_length=20, blank=True, default="")
+    file_size = models.PositiveIntegerField(default=0)
+    extracted_text = models.TextField(blank=True, default="")
+    chunk_count = models.PositiveIntegerField(default=0)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_READY,
+        db_index=True,
+    )
+    error_message = models.TextField(blank=True, default="")
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="uploaded_enterprise_documents",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "category", "status"], name="op_edoc_comp_cat_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.title} ({self.category} | {self.status})"
+
+
+class EnterpriseDocumentChunk(models.Model):
+    """
+    Overlapping ~800-1000 character chunk of an EnterpriseDocument for fast tenant-isolated retrieval.
+    """
+
+    document = models.ForeignKey(
+        EnterpriseDocument,
+        on_delete=models.CASCADE,
+        related_name="chunks",
+    )
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="enterprise_document_chunks",
+        db_index=True,
+    )
+    chunk_index = models.PositiveIntegerField(default=0)
+    content = models.TextField()
+    metadata = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ("document_id", "chunk_index", "id")
+        indexes = [
+            models.Index(fields=["company", "document"], name="op_echk_comp_doc_idx"),
+        ]
+
+    def __str__(self):
+        return f"Doc {self.document_id} Chunk #{self.chunk_index}"
+
+
+class EnterpriseCopilotSession(models.Model):
+    """
+    Persistent research conversation thread for a UK/USA Large Client company.
+    """
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="enterprise_copilot_sessions",
+        db_index=True,
+    )
+    title = models.CharField(max_length=200, default="New Research Session")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="enterprise_copilot_sessions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ("-updated_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "updated_at"], name="op_ecses_comp_upd_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.title} (Company {self.company_id})"
+
+
+class EnterpriseCopilotMessage(models.Model):
+    """
+    Individual user prompt or assistant research answer with grounded citations & proposed actions.
+    """
+
+    ROLE_USER = "user"
+    ROLE_ASSISTANT = "assistant"
+    ROLE_CHOICES = [
+        (ROLE_USER, "User"),
+        (ROLE_ASSISTANT, "Assistant"),
+    ]
+
+    session = models.ForeignKey(
+        EnterpriseCopilotSession,
+        on_delete=models.CASCADE,
+        related_name="messages",
+    )
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="enterprise_copilot_messages",
+        db_index=True,
+    )
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_USER)
+    content = models.TextField()
+    citations = models.JSONField(default=list, blank=True)
+    proposed_actions = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        indexes = [
+            models.Index(fields=["session", "created_at"], name="op_ecmsg_ses_dt_idx"),
+        ]
+
+    def __str__(self):
+        return f"[{self.role}] Session {self.session_id}"
+
+
+class EnterpriseCopilotActionLog(models.Model):
+    """
+    Guarded Action Execution & Audit Log for approved Enterprise Copilot actions.
+    Actions begin in `proposed` status and only mutate business records after explicit owner approval.
+    """
+
+    STATUS_PROPOSED = "proposed"
+    STATUS_EXECUTED = "executed"
+    STATUS_REJECTED = "rejected"
+    STATUS_FAILED = "failed"
+    STATUS_CHOICES = [
+        (STATUS_PROPOSED, "Proposed"),
+        (STATUS_EXECUTED, "Executed"),
+        (STATUS_REJECTED, "Rejected"),
+        (STATUS_FAILED, "Failed"),
+    ]
+
+    company = models.ForeignKey(
+        "companies.Company",
+        on_delete=models.CASCADE,
+        related_name="enterprise_copilot_actions",
+        db_index=True,
+    )
+    session = models.ForeignKey(
+        EnterpriseCopilotSession,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="actions",
+    )
+    action_type = models.CharField(max_length=64, db_index=True)
+    title = models.CharField(max_length=220, blank=True, default="")
+    rationale = models.TextField(blank=True, default="")
+    payload = models.JSONField(default=dict, blank=True)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_PROPOSED,
+        db_index=True,
+    )
+    result_summary = models.TextField(blank=True, default="")
+    executed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="executed_enterprise_copilot_actions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["company", "status", "created_at"], name="op_ecact_comp_st_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.action_type} [{self.status}] (Company {self.company_id})"
 
 

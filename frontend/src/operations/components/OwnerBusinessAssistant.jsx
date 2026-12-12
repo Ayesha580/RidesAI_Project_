@@ -11,7 +11,7 @@ const QUICK_PROMPTS = [
   { label: "⏸️ Pause / Resume Customer AI", query: "Customer AI agent ka status kya hai? Isse pause ya resume kaise karun?" },
 ];
 
-export default function OwnerBusinessAssistant({ isDrawer = false, onClose = null }) {
+export default function OwnerBusinessAssistant({ isDrawer = false, onClose = null, onOpenEnterpriseCopilot = null }) {
   const [messages, setMessages] = useState([
     {
       role: "assistant",
@@ -407,7 +407,26 @@ export default function OwnerBusinessAssistant({ isDrawer = false, onClose = nul
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          {typeof onOpenEnterpriseCopilot === "function" && (
+            <button
+              type="button"
+              onClick={onOpenEnterpriseCopilot}
+              style={{
+                background: "#ffffff",
+                color: "#86198f",
+                border: "1px solid #d946ef",
+                borderRadius: 999,
+                padding: "4px 10px",
+                fontSize: 11.5,
+                fontWeight: 700,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Switch to Enterprise Copilot (Docs &amp; Actions) ↗
+            </button>
+          )}
           <label
             title="Spoken voice replies (TTS) auto-play"
             style={{

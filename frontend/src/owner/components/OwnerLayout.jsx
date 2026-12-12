@@ -1,7 +1,7 @@
 
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { FiClock, FiSend, FiShare2, FiUsers } from "react-icons/fi";
+import { useLocation, useNavigate } from "react-router-dom";
+import { FiClock, FiCpu, FiSend, FiShare2, FiUsers } from "react-icons/fi";
 import { useAuth } from "../../context/AuthContext";
 import { moduleIcon } from "../../constants/modules";
 import OwnerSidebar from "./OwnerSidebar";
@@ -105,9 +105,12 @@ const css = `
 export default function OwnerLayout({ title, subtitle, action, locked = false, children }) {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [menu, setMenu] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const isEnterpriseCopilotRoute = location.pathname.startsWith("/owner/enterprise-copilot");
+  const hasEnterpriseCopilot = user?.feature_flags?.enterprise_copilot === true;
 
   const groups = useMemo(() => {
     const business = (user?.owner_nav || []).map((m) => ({
@@ -145,6 +148,9 @@ export default function OwnerLayout({ title, subtitle, action, locked = false, c
           ...(user?.is_superuser ||
           (user?.feature_flags?.ems_addon && (user?.module_toggles?.ems_enabled ?? true))
             ? [{ to: "/owner/ems", icon: <FiClock size={16} />, label: "EMS & Shifts" }]
+            : []),
+          ...(user?.feature_flags?.enterprise_copilot
+            ? [{ to: "/owner/enterprise-copilot", icon: <FiCpu size={16} />, label: "Enterprise Copilot" }]
             : []),
         ],
       },
@@ -209,8 +215,8 @@ export default function OwnerLayout({ title, subtitle, action, locked = false, c
         </main>
       </div>
 
-      {/* Floating Owner AI Business Manager Button */}
-      {!aiDrawerOpen && (
+      {/* Floating Owner AI Business Manager Button (hidden on Enterprise Copilot to prevent overlap) */}
+      {!isEnterpriseCopilotRoute && !aiDrawerOpen && (
         <button
           onClick={() => setAiDrawerOpen(true)}
           title="Ask Business AI Manager (Voice & Text Copilot)"
@@ -240,7 +246,7 @@ export default function OwnerLayout({ title, subtitle, action, locked = false, c
       )}
 
       {/* Slide-over AI Business Assistant Drawer */}
-      {aiDrawerOpen && (
+      {!isEnterpriseCopilotRoute && aiDrawerOpen && (
         <div
           style={{
             position: "fixed",
@@ -263,7 +269,18 @@ export default function OwnerLayout({ title, subtitle, action, locked = false, c
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <OwnerBusinessAssistant isDrawer={true} onClose={() => setAiDrawerOpen(false)} />
+            <OwnerBusinessAssistant
+              isDrawer={true}
+              onClose={() => setAiDrawerOpen(false)}
+              onOpenEnterpriseCopilot={
+                hasEnterpriseCopilot
+                  ? () => {
+                      setAiDrawerOpen(false);
+                      navigate("/owner/enterprise-copilot");
+                    }
+                  : null
+              }
+            />
           </div>
         </div>
       )}

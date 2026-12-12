@@ -26,6 +26,7 @@ import OwnerIntegrationsPage from "./owner/pages/OwnerIntegrationsPage";
 import OwnerDispatchPage from "./owner/pages/OwnerDispatchPage";
 import OwnerCRMPage from "./owner/pages/OwnerCRMPage";
 import OwnerEMSPage from "./owner/pages/OwnerEMSPage";
+import EnterpriseCopilotPage from "./owner/pages/EnterpriseCopilotPage";
 import OwnerRoles from "./owner/pages/OwnerRoles";
 import OwnerStaff from "./owner/pages/OwnerStaff";
 import OwnerLayout from "./owner/components/OwnerLayout";
@@ -377,6 +378,7 @@ export default function App() {
       <Route path="/owner/dispatch" element={<Guard roles={["owner"]}><OwnerDispatchPage /></Guard>} />
       <Route path="/owner/crm" element={<Guard roles={["owner"]}><OwnerCRMPage /></Guard>} />
       <Route path="/owner/ems" element={<Guard roles={["owner"]}><OwnerEMSPage /></Guard>} />
+      <Route path="/owner/enterprise-copilot" element={<Guard roles={["owner"]}><EnterpriseCopilotPage /></Guard>} />
       <Route path="/owner/analytics" element={<Guard roles={["owner"]}><AnalyticsReports /></Guard>} />
       <Route path="/owner/reports" element={<Guard roles={["owner"]}><AnalyticsReports /></Guard>} />
       <Route path="/owner/notifications" element={<Guard roles={["owner"]}><NotificationSettings /></Guard>} />
