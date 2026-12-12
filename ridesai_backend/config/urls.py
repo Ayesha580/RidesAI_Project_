@@ -1,7 +1,13 @@
+import re
 from django.conf import settings
-from django.conf.urls.static import static
-from django.urls import include, path
+from django.urls import include, path, re_path
 from django.contrib import admin
+from django.views.static import serve
+
+
+def _serve_media(request, path):
+    return serve(request, path, document_root=settings.MEDIA_ROOT)
+
 
 urlpatterns = [
     path("api/accounts/", include("accounts.urls")),
@@ -18,4 +24,10 @@ urlpatterns = [
     path("api/retail/", include("operations.retail_urls")),
     path("api/superadmin/", include("operations.superadmin_urls")),
     path("api/v1/external/", include("operations.external_api_urls")),
-] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+]
+
+_media_prefix = str(getattr(settings, "MEDIA_URL", "/media/")).lstrip("/")
+if _media_prefix and "://" not in _media_prefix:
+    urlpatterns += [
+        re_path(rf"^{re.escape(_media_prefix)}(?P<path>.*)$", _serve_media),
+    ]

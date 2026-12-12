@@ -6,6 +6,7 @@ export function resolveMediaUrl(url) {
   const raw = String(url || "").trim();
   if (!raw || /^data:/i.test(raw)) return "";
   if (raw.startsWith("/")) return `${API_ORIGIN}${raw}`;
+  if (raw.startsWith("media/")) return `${API_ORIGIN}/${raw}`;
   return raw;
 }
 

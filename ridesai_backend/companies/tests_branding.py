@@ -372,3 +372,66 @@ class CustomBrandingTiersTests(TestCase):
         self.assertEqual(res.data["social_links"]["website"], "https://www.example.com")
         self.assertEqual(res.data["social_links"]["instagram"], "https://instagram.com/chelseabistro")
         self.assertEqual(res.data["social_links"]["support"], "help@chelseabistro.co.uk")
+
+    def test_slashless_upload_and_media_serving(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=tmpdir, MEDIA_URL="/media/"):
+                png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+
+                # PK tenant: slashless logo succeeds, favicon/widget_avatar blocked (403)
+                self.client.force_authenticate(self.pk_owner)
+                res_pk_logo = self.client.post(
+                    "/api/companies/branding/upload",
+                    {
+                        "asset_type": "logo",
+                        "file": SimpleUploadedFile("pk-slashless.png", png_bytes, content_type="image/png"),
+                    },
+                    format="multipart",
+                )
+                self.assertEqual(res_pk_logo.status_code, 200)
+                pk_rel = res_pk_logo.data["relative_url"]
+
+                for blocked in ("favicon", "widget_avatar"):
+                    res_blocked = self.client.post(
+                        "/api/companies/branding/upload",
+                        {
+                            "asset_type": blocked,
+                            "file": SimpleUploadedFile("blocked.png", png_bytes, content_type="image/png"),
+                        },
+                        format="multipart",
+                    )
+                    self.assertEqual(res_blocked.status_code, 403)
+
+                # UK/US tenants: slashless upload works for logo, favicon, widget_avatar
+                uploaded_paths = [pk_rel]
+                for owner in (self.uk_owner, self.us_owner):
+                    self.client.force_authenticate(owner)
+                    for asset_type in ("logo", "favicon", "widget_avatar"):
+                        res = self.client.post(
+                            "/api/companies/branding/upload",
+                            {
+                                "asset_type": asset_type,
+                                "file": SimpleUploadedFile(f"{asset_type}.png", png_bytes, content_type="image/png"),
+                            },
+                            format="multipart",
+                        )
+                        self.assertEqual(res.status_code, 200)
+                        uploaded_paths.append(res.data["relative_url"])
+
+                # Uploaded /media/branding/... assets resolve and serve cleanly in both DEBUG=True and DEBUG=False
+                from django.test import RequestFactory
+                from django.urls import resolve
+
+                rf = RequestFactory()
+                for debug_flag in (True, False):
+                    with override_settings(DEBUG=debug_flag):
+                        for rel_path in uploaded_paths:
+                            match = resolve(rel_path)
+                            media_res = match.func(rf.get(rel_path), *match.args, **match.kwargs)
+                            try:
+                                self.assertEqual(media_res.status_code, 200)
+                                self.assertEqual(b"".join(media_res.streaming_content), png_bytes)
+                            finally:
+                                stream = getattr(media_res, "file_to_stream", None)
+                                if stream is not None:
+                                    stream.close()
