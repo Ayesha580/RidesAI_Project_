@@ -30,6 +30,7 @@ def _profile_json(user):
         "address": c.address if c else "",
         "country": c.country if c else "US",
         "country_display": c.get_country_display() if c else "United States",
+        "is_large_client": bool(getattr(c, "is_large_client", False)) if c else False,
         "feature_flags": get_company_feature_flags(c),
     }
 

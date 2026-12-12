@@ -168,6 +168,7 @@ class SuperAdminCompaniesAPIView(APIView):
                 "owner_email": owner_emails.get(c.id) or c.email or "",
                 "country": c.country or Company.COUNTRY_US,
                 "country_display": c.get_country_display(),
+                "is_large_client": bool(getattr(c, "is_large_client", False)),
                 "feature_overrides": c.feature_overrides or {},
                 "feature_flags": get_company_feature_flags(c),
                 "business_type": c.business_type or "general",
@@ -242,9 +243,11 @@ class SuperAdminCompanyFeaturesAPIView(APIView):
     def patch(self, request, pk):
         company = get_object_or_404(Company, pk=pk)
         prev_country = company.country
+        prev_is_large = bool(getattr(company, "is_large_client", False))
         prev_overrides = dict(company.feature_overrides or {})
         updated_fields = []
 
+        target_country = prev_country
         if "country" in request.data:
             raw_country = str(request.data.get("country") or "").strip().upper()
             valid_codes = {code for code, _ in Company.COUNTRY_CHOICES}
@@ -253,13 +256,41 @@ class SuperAdminCompanyFeaturesAPIView(APIView):
                     {"country": f"Invalid country '{raw_country}'. Must be one of: US, GB, PK."},
                     status=400,
                 )
+            target_country = raw_country
             company.country = raw_country
             updated_fields.append("country")
+
+        if "is_large_client" in request.data:
+            requested_large = bool(request.data.get("is_large_client"))
+            if requested_large and target_country not in (Company.COUNTRY_US, Company.COUNTRY_GB):
+                return Response(
+                    {
+                        "detail": "Enterprise Copilot / Large Client access is restricted to UK (GB) and USA (US) tenants only.",
+                        "code": "enterprise_copilot_restricted",
+                    },
+                    status=400,
+                )
+            company.is_large_client = requested_large
+            updated_fields.append("is_large_client")
+        elif target_country not in (Company.COUNTRY_US, Company.COUNTRY_GB) and company.is_large_client:
+            company.is_large_client = False
+            updated_fields.append("is_large_client")
 
         if "feature_overrides" in request.data:
             raw_overrides = request.data.get("feature_overrides")
             if not isinstance(raw_overrides, dict):
                 return Response({"feature_overrides": "Must be a JSON object of feature flags."}, status=400)
+            if (
+                raw_overrides.get("enterprise_copilot") is True
+                and target_country not in (Company.COUNTRY_US, Company.COUNTRY_GB)
+            ):
+                return Response(
+                    {
+                        "detail": "Enterprise Copilot / Large Client access is restricted to UK (GB) and USA (US) tenants only.",
+                        "code": "enterprise_copilot_restricted",
+                    },
+                    status=400,
+                )
             cleaned = dict(company.feature_overrides or {})
             for key, val in raw_overrides.items():
                 if key not in FEATURE_KEYS:
@@ -268,11 +299,19 @@ class SuperAdminCompanyFeaturesAPIView(APIView):
                     cleaned.pop(key, None)
                 else:
                     cleaned[key] = bool(val)
+            if target_country not in (Company.COUNTRY_US, Company.COUNTRY_GB):
+                cleaned.pop("enterprise_copilot", None)
             company.feature_overrides = cleaned
             updated_fields.append("feature_overrides")
+        elif target_country not in (Company.COUNTRY_US, Company.COUNTRY_GB):
+            cleaned = dict(company.feature_overrides or {})
+            if "enterprise_copilot" in cleaned:
+                cleaned.pop("enterprise_copilot", None)
+                company.feature_overrides = cleaned
+                updated_fields.append("feature_overrides")
 
         if updated_fields:
-            company.save(update_fields=updated_fields)
+            company.save(update_fields=list(dict.fromkeys(updated_fields)))
 
         log = PlatformAuditLog.objects.create(
             actor=request.user,
@@ -283,6 +322,8 @@ class SuperAdminCompanyFeaturesAPIView(APIView):
             details={
                 "previous_country": prev_country,
                 "new_country": company.country,
+                "previous_is_large_client": prev_is_large,
+                "new_is_large_client": bool(company.is_large_client),
                 "previous_overrides": prev_overrides,
                 "new_overrides": company.feature_overrides or {},
             },
@@ -293,6 +334,7 @@ class SuperAdminCompanyFeaturesAPIView(APIView):
             "name": company.name,
             "country": company.country,
             "country_display": company.get_country_display(),
+            "is_large_client": bool(company.is_large_client),
             "feature_overrides": company.feature_overrides or {},
             "feature_flags": get_company_feature_flags(company),
             "audit_log_id": log.id,

@@ -83,6 +83,7 @@ class Company(models.Model):
 
     name = models.CharField(max_length=200, unique=True)
     country = models.CharField(max_length=2, choices=COUNTRY_CHOICES, default=COUNTRY_US, db_index=True)
+    is_large_client = models.BooleanField(default=False, db_index=True)
     feature_overrides = models.JSONField(default=dict, blank=True)
     crm_enabled = models.BooleanField(default=True)
     ems_enabled = models.BooleanField(default=True)

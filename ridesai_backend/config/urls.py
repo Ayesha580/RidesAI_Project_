@@ -24,6 +24,7 @@ urlpatterns = [
     path("api/retail/", include("operations.retail_urls")),
     path("api/superadmin/", include("operations.superadmin_urls")),
     path("api/v1/external/", include("operations.external_api_urls")),
+    path("api/enterprise-copilot/", include("operations.enterprise_copilot.urls")),
 ]
 
 _media_prefix = str(getattr(settings, "MEDIA_URL", "/media/")).lstrip("/")

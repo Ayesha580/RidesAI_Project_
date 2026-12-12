@@ -95,6 +95,7 @@ def _business_info(user):
             "business_label": "",
             "country": "US",
             "country_display": "United States",
+            "is_large_client": False,
             "feature_flags": get_company_feature_flags(None),
             "module_toggles": {"crm_enabled": True, "ems_enabled": True},
         }
@@ -106,6 +107,7 @@ def _business_info(user):
         "business_type": bt,
         "country": c.country,
         "country_display": c.get_country_display(),
+        "is_large_client": bool(getattr(c, "is_large_client", False)),
         "feature_flags": get_company_feature_flags(c),
         "module_toggles": {
             "crm_enabled": bool(getattr(c, "crm_enabled", True)),
